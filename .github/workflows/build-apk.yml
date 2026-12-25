@@ -35,7 +35,7 @@ jobs:
           pip install "flet[all]==0.28.3"
 
       - name: Build Android APK
-        run: flet build apk --yes
+        run: flet build apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
