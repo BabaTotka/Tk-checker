@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Grim Token Login v2 - Standalone Native Flet App (Android APK / PC).
+"""Grim Token Login v3 - Standalone Native Flet App (Android APK / PC).
 
 Features:
   - 100% On-Device Mojang profile check & live Java Edition ban handshakes
   - Auto-protocol detection & fallback (1.21.5 -> 1.20.1) + latency measurement
-  - Custom server check support alongside Hypixel & DonutSMP
+  - Local Saved Tokens Vault (username, UUID, Hypixel & DonutSMP ban status, quick load/copy/delete)
+  - Discord Webhook integration in Settings (auto-send working tokens with ||```token```|| spoiler & face avatar)
+  - SafeArea top spacing so header never overlaps Android status bar / clock / network icons
+  - Detailed Info & Credits section (Owner: Baba Totka)
   - Bright daylight UI with animated splash screen, pulsing status indicators,
     micro-interaction button scales, smooth tab transitions, and animated scan bars
-  - In-memory only (token is never saved to disk)
 """
 
 import hashlib
@@ -27,7 +29,12 @@ import flet as ft
 
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Grim Token"
-APP_SUBTITLE = "Live Checker v2"
+APP_SUBTITLE = "Live Checker v3"
+APP_VERSION = "3.0.0"
+
+OWNER_NAME = "Baba Totka"
+OWNER_DISCORD_USER = "godx_totka"
+OWNER_DISCORD_ID = "1585319699166789654"
 
 PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile"
 SESSION_JOIN_URL = "https://sessionserver.mojang.com/session/minecraft/join"
@@ -45,6 +52,11 @@ DEFAULT_SERVERS = [
 
 MAX_ONLINE_RETRIES = 2
 RETRY_DELAY_SECONDS = 2.5
+
+STORAGE_KEY_TOKENS = "grim_saved_tokens_v3"
+STORAGE_KEY_WEBHOOK_URL = "grim_webhook_url_v3"
+STORAGE_KEY_WEBHOOK_ENABLED = "grim_webhook_enabled_v3"
+STORAGE_KEY_WEBHOOK_AUTO_BAN = "grim_webhook_auto_ban_v3"
 # =========================================================
 
 ICONS = getattr(ft, "Icons", getattr(ft, "icons", None))
@@ -65,7 +77,10 @@ SSL_CONTEXT = _build_ssl_context()
 
 
 def _http_request(url, headers=None, data=None, method="GET"):
-    req_headers = {"User-Agent": "GrimTokenApp/2.5", "Connection": "close"}
+    req_headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) GrimTokenApp/3.0",
+        "Connection": "close",
+    }
     if headers:
         req_headers.update(headers)
     last_err = None
@@ -75,13 +90,87 @@ def _http_request(url, headers=None, data=None, method="GET"):
             with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS, context=SSL_CONTEXT) as resp:
                 return resp.status, resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as err:
-            return err.code, ""
+            try:
+                err_body = err.read().decode("utf-8", errors="replace")
+            except Exception:
+                err_body = ""
+            return err.code, err_body
         except (urllib.error.URLError, ssl.SSLError, OSError) as err:
             last_err = err
             if attempt < HTTP_RETRIES:
                 time.sleep(0.8 * attempt)
                 continue
     raise LoginError(f"Network error: {getattr(last_err, 'reason', last_err)}") from None
+
+
+def send_discord_webhook(webhook_url, name, uuid_str, token, hyp_res, don_res, trigger="Verified"):
+    """Send working Minecraft token to Discord webhook with spoiler codeblock and face avatar."""
+    url = (webhook_url or "").strip()
+    if not url.startswith("http"):
+        return False, "Invalid webhook URL."
+
+    raw_uuid = (uuid_str or "").replace("-", "")
+    avatar_url = f"https://mc-heads.net/avatar/{raw_uuid}/256" if raw_uuid else ""
+
+    hyp_tag = hyp_res[0] if hyp_res else "IDLE"
+    hyp_detail = (hyp_res[1] if hyp_res else "Not checked")[:180]
+    don_tag = don_res[0] if don_res else "IDLE"
+    don_detail = (don_res[1] if don_res else "Not checked")[:180]
+
+    def _fmt_tag(t):
+        if t == "UNBANNED":
+            return "🟢 UNBANNED"
+        if t == "BANNED":
+            return "🔴 BANNED"
+        if t == "IDLE":
+            return "⚪ NOT CHECKED"
+        return f"🟡 {t}"
+
+    color = 0x10B981
+    if hyp_tag == "BANNED" and don_tag == "BANNED":
+        color = 0xEF4444
+    elif hyp_tag == "BANNED" or don_tag == "BANNED":
+        color = 0xF59E0B
+    elif hyp_tag == "IDLE" and don_tag == "IDLE":
+        color = 0x4F46E5
+
+    hidden_token = f"||```{token}```||"
+
+    embed = {
+        "title": f"Grim Token Hit • {name}",
+        "description": f"**Status:** `{trigger}`\n**Access Token (Click to reveal):**\n{hidden_token}",
+        "color": color,
+        "thumbnail": {"url": avatar_url} if avatar_url else {},
+        "fields": [
+            {"name": "👤 Username", "value": f"`{name}`", "inline": True},
+            {"name": "🆔 UUID", "value": f"`{uuid_str}`", "inline": True},
+            {"name": "⚔️ Hypixel", "value": f"{_fmt_tag(hyp_tag)}\n`{hyp_detail}`", "inline": False},
+            {"name": "🍩 DonutSMP", "value": f"{_fmt_tag(don_tag)}\n`{don_detail}`", "inline": False},
+        ],
+        "footer": {
+            "text": f"Grim Token Login v{APP_VERSION} • Owner: {OWNER_NAME} ({OWNER_DISCORD_USER})",
+        },
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+
+    payload = json.dumps({
+        "username": "Grim Token Logger",
+        "avatar_url": avatar_url or None,
+        "embeds": [embed],
+    }).encode("utf-8")
+
+    try:
+        status, body = _http_request(
+            url,
+            headers={"Content-Type": "application/json"},
+            data=payload,
+            method="POST",
+        )
+        if status in (200, 204):
+            return True, "Sent to Discord webhook!"
+        return False, f"Webhook HTTP {status}: {body[:120]}"
+    except LoginError as err:
+        return False, str(err)
 
 
 # ===================== PURE PYTHON AES-128-CFB8 =====================
@@ -507,6 +596,31 @@ def main(page: ft.Page):
     page.window.width = 420
     page.window.height = 840
 
+    # ---------- Persistent Local Storage Helpers ----------
+    def storage_get(key, default=None):
+        try:
+            val = page.client_storage.get(key)
+            return default if val is None else val
+        except Exception:
+            return default
+
+    def storage_set(key, value):
+        try:
+            page.client_storage.set(key, value)
+            return True
+        except Exception:
+            return False
+
+    saved_tokens = storage_get(STORAGE_KEY_TOKENS, [])
+    if not isinstance(saved_tokens, list):
+        saved_tokens = []
+
+    webhook_cfg = {
+        "url": storage_get(STORAGE_KEY_WEBHOOK_URL, "") or "",
+        "enabled": bool(storage_get(STORAGE_KEY_WEBHOOK_ENABLED, False)),
+        "auto_ban": bool(storage_get(STORAGE_KEY_WEBHOOK_AUTO_BAN, True)),
+    }
+
     session = {
         "token": None,
         "name": None,
@@ -516,7 +630,6 @@ def main(page: ft.Page):
             "Hypixel": ("IDLE", 'Tap "Run Live Ban Check" to test Hypixel.', "—", "—"),
             "DonutSMP": ("IDLE", 'Tap "Run Live Ban Check" to test DonutSMP.', "—", "—"),
         },
-        "custom_result": None,
     }
 
     def toast(msg, color="#0F172A"):
@@ -530,10 +643,10 @@ def main(page: ft.Page):
         page.update()
 
     def bounce_click(ctrl, callback):
-        """Micro-interaction press bounce animation."""
         def _handler(e):
             ctrl.scale = 0.95
             page.update()
+
             def _restore():
                 time.sleep(0.11)
                 ctrl.scale = 1.0
@@ -541,8 +654,10 @@ def main(page: ft.Page):
                     page.update()
                 except Exception:
                     pass
+
             threading.Thread(target=_restore, daemon=True).start()
             callback(e)
+
         return _handler
 
     # ---------- Status Pill with Animated Dot ----------
@@ -563,7 +678,6 @@ def main(page: ft.Page):
         animate=ft.Animation(320, "easeOut"),
     )
 
-    # Background pulse thread for status dot
     def _pulse_loop():
         on = True
         while True:
@@ -683,7 +797,18 @@ def main(page: ft.Page):
         shadow=ft.BoxShadow(blur_radius=16, color="#334F46E5", offset=ft.Offset(0, 6)),
     )
 
-    # ---------- Ban Cards with Animated Borders & Progress ----------
+    # ---------- Helper Badge & Cards ----------
+    def tag_colors(tag):
+        palette = {
+            "UNBANNED": ("#D1FAE5", "#047857", "#10B981"),
+            "BANNED": ("#FEE2E2", "#B91C1C", "#EF4444"),
+            "CHECKING": ("#E0F2FE", "#0284C7", "#38BDF8"),
+            "KICKED": ("#FEF3C7", "#B45309", "#F59E0B"),
+            "ERROR": ("#FEF3C7", "#B45309", "#F59E0B"),
+            "IDLE": ("#F1F5F9", "#64748B", "#E2E8F0"),
+        }
+        return palette.get(tag, ("#F1F5F9", "#64748B", "#E2E8F0"))
+
     def make_badge(text="IDLE", bg="#F1F5F9", fg="#64748B"):
         txt = ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=fg)
         box = ft.Container(
@@ -695,6 +820,26 @@ def main(page: ft.Page):
         )
         return box, txt
 
+    def card(content, padding=16, bg="#FFFFFF"):
+        return ft.Container(
+            content=content,
+            bgcolor=bg,
+            border_radius=20,
+            padding=padding,
+            border=ft.border.all(1, "#E2E8F0"),
+            shadow=ft.BoxShadow(blur_radius=14, color="#0D0F172A", offset=ft.Offset(0, 4)),
+        )
+
+    def info_row(label, val_ctrl):
+        return ft.Row(
+            [
+                ft.Text(label, size=13, color="#64748B", weight=ft.FontWeight.W_600),
+                ft.Container(content=val_ctrl, expand=True, alignment=ft.alignment.center_right),
+            ],
+            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+        )
+
+    # ---------- Ban Cards ----------
     hyp_badge, hyp_badge_txt = make_badge()
     hyp_meta = ft.Text("mc.hypixel.net:25565", size=11, color="#94A3B8")
     hyp_detail = ft.Text('Tap "Run Live Ban Check" to test Hypixel.', size=12, color="#475569")
@@ -759,7 +904,6 @@ def main(page: ft.Page):
         ),
     )
 
-    # Custom Server Probe Card
     custom_host_field = ft.TextField(
         label="Custom Server IP (Optional)",
         hint_text="e.g. play.minemen.club or ip:25565",
@@ -787,25 +931,287 @@ def main(page: ft.Page):
         shadow=ft.BoxShadow(blur_radius=16, color="#334F46E5", offset=ft.Offset(0, 6)),
     )
 
-    # Session Info Controls
-    sess_status = ft.Text("Not logged in", weight=ft.FontWeight.BOLD, color="#0F172A")
-    sess_name = ft.Text("—", weight=ft.FontWeight.BOLD, color="#0F172A")
-    sess_uuid = ft.Text("—", weight=ft.FontWeight.BOLD, color="#0F172A", size=12)
-    sess_ram = ft.Text("Empty (RAM Only)", weight=ft.FontWeight.BOLD, color="#0F172A")
-    sess_time = ft.Text("—", weight=ft.FontWeight.BOLD, color="#0F172A")
+    # ---------- Saved Tokens Vault UI ----------
+    saved_count_text = ft.Text("0 Saved Accounts", size=12, weight=ft.FontWeight.BOLD, color="#4F46E5")
+    saved_list_col = ft.Column(spacing=12)
+
+    def persist_saved_tokens():
+        storage_set(STORAGE_KEY_TOKENS, saved_tokens)
+
+    def render_saved_list():
+        saved_list_col.controls.clear()
+        saved_count_text.value = f"{len(saved_tokens)} Saved Account{'s' if len(saved_tokens) != 1 else ''}"
+
+        if not saved_tokens:
+            saved_list_col.controls.append(
+                card(
+                    ft.Column(
+                        [
+                            ft.Icon(ICONS.BOOKMARK_BORDER, size=40, color="#94A3B8"),
+                            ft.Text("No Saved Tokens Yet", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                            ft.Text(
+                                "Verify a token on Home and tap 'Save Token' to store it locally with its username, UUID, and ban status.",
+                                size=12,
+                                color="#64748B",
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                        ],
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                    ),
+                    padding=24,
+                )
+            )
+            page.update()
+            return
+
+        for idx, item in enumerate(saved_tokens):
+            uname = item.get("name", "Unknown")
+            uid = item.get("uuid", "—")
+            raw_uid = uid.replace("-", "")
+            tok = item.get("token", "")
+            hyp_t = item.get("hypixel_tag", "IDLE")
+            hyp_d = item.get("hypixel_detail", "Not checked")
+            don_t = item.get("donut_tag", "IDLE")
+            don_d = item.get("donut_detail", "Not checked")
+            saved_at = item.get("saved_at", "—")
+
+            h_bg, h_fg, _ = tag_colors(hyp_t)
+            d_bg, d_fg, _ = tag_colors(don_t)
+
+            def _make_load(entry):
+                def _on_load(e):
+                    session["token"] = entry.get("token")
+                    session["name"] = entry.get("name")
+                    session["uuid"] = entry.get("uuid")
+                    session["verified_at"] = entry.get("saved_at", "Loaded")
+                    set_server_ui("Hypixel", entry.get("hypixel_tag", "IDLE"), entry.get("hypixel_detail", "Loaded from vault."))
+                    set_server_ui("DonutSMP", entry.get("donut_tag", "IDLE"), entry.get("donut_detail", "Loaded from vault."))
+                    sync_session_ui()
+                    toast(f"Loaded {entry.get('name')} into active session!", "#047857")
+                    switch_tab(0)
+                return _on_load
+
+            def _make_copy_tok(t_val, u_val):
+                def _on_copy(e):
+                    page.set_clipboard(t_val)
+                    toast(f"Token for {u_val} copied!", "#047857")
+                return _on_copy
+
+            def _make_send_wh(entry):
+                def _on_wh(e):
+                    if not webhook_cfg["url"]:
+                        toast("Set your Webhook URL in Settings first.", "#B45309")
+                        switch_tab(3)
+                        return
+                    toast("Sending saved token to webhook...")
+
+                    def _w():
+                        ok, msg = send_discord_webhook(
+                            webhook_cfg["url"],
+                            entry.get("name", "Unknown"),
+                            entry.get("uuid", "—"),
+                            entry.get("token", ""),
+                            (entry.get("hypixel_tag", "IDLE"), entry.get("hypixel_detail", "")),
+                            (entry.get("donut_tag", "IDLE"), entry.get("donut_detail", "")),
+                            trigger="Manual Send (Saved Vault)",
+                        )
+                        toast(msg, "#047857" if ok else "#B91C1C")
+
+                    threading.Thread(target=_w, daemon=True).start()
+                return _on_wh
+
+            def _make_delete(i_idx, u_val):
+                def _on_del(e):
+                    if 0 <= i_idx < len(saved_tokens):
+                        saved_tokens.pop(i_idx)
+                        persist_saved_tokens()
+                        render_saved_list()
+                        toast(f"Removed {u_val} from Saved.", "#B91C1C")
+                return _on_del
+
+            entry_card = card(
+                ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Image(
+                                    src=f"https://mc-heads.net/avatar/{raw_uid}/96",
+                                    width=46,
+                                    height=46,
+                                    border_radius=12,
+                                    fit=ft.ImageFit.COVER,
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Text(uname, size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                                        ft.Text(uid, size=10, color="#64748B", selectable=True),
+                                        ft.Text(f"Saved: {saved_at}", size=10, color="#94A3B8"),
+                                    ],
+                                    spacing=1,
+                                    expand=True,
+                                ),
+                            ],
+                            spacing=12,
+                        ),
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    expand=True,
+                                    bgcolor=h_bg,
+                                    border_radius=10,
+                                    padding=ft.padding.symmetric(horizontal=10, vertical=6),
+                                    content=ft.Text(f"Hypixel: {hyp_t}", size=11, weight=ft.FontWeight.BOLD, color=h_fg),
+                                ),
+                                ft.Container(
+                                    expand=True,
+                                    bgcolor=d_bg,
+                                    border_radius=10,
+                                    padding=ft.padding.symmetric(horizontal=10, vertical=6),
+                                    content=ft.Text(f"DonutSMP: {don_t}", size=11, weight=ft.FontWeight.BOLD, color=d_fg),
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        ft.Row(
+                            [
+                                ft.ElevatedButton(
+                                    "Load",
+                                    icon=ICONS.LOGIN,
+                                    bgcolor="#EEF2FF",
+                                    color="#4F46E5",
+                                    expand=True,
+                                    on_click=_make_load(item),
+                                ),
+                                ft.IconButton(
+                                    icon=ICONS.CONTENT_COPY,
+                                    icon_color="#0F172A",
+                                    tooltip="Copy Token",
+                                    on_click=_make_copy_tok(tok, uname),
+                                ),
+                                ft.IconButton(
+                                    icon=ICONS.SEND,
+                                    icon_color="#4F46E5",
+                                    tooltip="Send to Webhook",
+                                    on_click=_make_send_wh(item),
+                                ),
+                                ft.IconButton(
+                                    icon=ICONS.DELETE_OUTLINE,
+                                    icon_color="#DC2626",
+                                    tooltip="Delete",
+                                    on_click=_make_delete(idx, uname),
+                                ),
+                            ],
+                            spacing=4,
+                        ),
+                    ],
+                    spacing=10,
+                ),
+                padding=14,
+            )
+            saved_list_col.controls.append(entry_card)
+
+        page.update()
+
+    # ---------- Webhook Settings Controls ----------
+    wh_url_field = ft.TextField(
+        label="Discord Webhook URL",
+        hint_text="https://discord.com/api/webhooks/...",
+        value=webhook_cfg["url"],
+        border_radius=14,
+        filled=True,
+        fill_color="#F8FAFC",
+        border_color="#CBD5E1",
+        focused_border_color="#4F46E5",
+    )
+    wh_enable_switch = ft.Switch(
+        label="Enable Webhook Logging",
+        value=webhook_cfg["enabled"],
+        active_color="#4F46E5",
+    )
+    wh_autoban_switch = ft.Switch(
+        label="Also Send Updated Ban Results",
+        value=webhook_cfg["auto_ban"],
+        active_color="#06B6D4",
+    )
+    wh_status_text = ft.Text(
+        "Active • Sending working tokens" if (webhook_cfg["enabled"] and webhook_cfg["url"]) else "Disabled • Set URL & toggle ON",
+        size=12,
+        weight=ft.FontWeight.W_600,
+        color="#047857" if (webhook_cfg["enabled"] and webhook_cfg["url"]) else "#64748B",
+    )
+
+    def save_webhook_settings(e=None):
+        url = (wh_url_field.value or "").strip()
+        enabled = bool(wh_enable_switch.value)
+        auto_ban = bool(wh_autoban_switch.value)
+        if enabled and not url.startswith("http"):
+            toast("Enter a valid Discord Webhook URL first.", "#B45309")
+            return
+        webhook_cfg["url"] = url
+        webhook_cfg["enabled"] = enabled
+        webhook_cfg["auto_ban"] = auto_ban
+        storage_set(STORAGE_KEY_WEBHOOK_URL, url)
+        storage_set(STORAGE_KEY_WEBHOOK_ENABLED, enabled)
+        storage_set(STORAGE_KEY_WEBHOOK_AUTO_BAN, auto_ban)
+        if enabled and url:
+            wh_status_text.value = "Active • Sending working tokens"
+            wh_status_text.color = "#047857"
+        else:
+            wh_status_text.value = "Disabled • Set URL & toggle ON"
+            wh_status_text.color = "#64748B"
+        page.update()
+        toast("Webhook settings saved!", "#047857")
+
+    def test_webhook(e=None):
+        url = (wh_url_field.value or "").strip()
+        if not url.startswith("http"):
+            toast("Enter a valid Discord Webhook URL first.", "#B45309")
+            return
+        toast("Sending test embed to Discord...")
+
+        def _w():
+            ok, msg = send_discord_webhook(
+                url,
+                session["name"] or "Steve",
+                session["uuid"] or "8667ba71-b85a-4004-af54-457a9734eed7",
+                session["token"] or "TEST_TOKEN_PREVIEW_HIDDEN_IN_SPOILER",
+                session["results"]["Hypixel"],
+                session["results"]["DonutSMP"],
+                trigger="Webhook Connection Test",
+            )
+            toast(msg, "#047857" if ok else "#B91C1C")
+
+        threading.Thread(target=_w, daemon=True).start()
+
+    def trigger_webhook_async(trigger_label):
+        if not webhook_cfg["enabled"] or not webhook_cfg["url"] or not session["token"]:
+            return
+        snap_name = session["name"]
+        snap_uuid = session["uuid"]
+        snap_tok = session["token"]
+        snap_hyp = session["results"]["Hypixel"]
+        snap_don = session["results"]["DonutSMP"]
+
+        def _w():
+            ok, msg = send_discord_webhook(
+                webhook_cfg["url"],
+                snap_name,
+                snap_uuid,
+                snap_tok,
+                snap_hyp,
+                snap_don,
+                trigger=trigger_label,
+            )
+            if ok:
+                toast("Webhook notified!", "#4F46E5")
+
+        threading.Thread(target=_w, daemon=True).start()
 
     # ---------- State Updaters ----------
     def set_server_ui(label, tag, detail, proto="—", ping="—"):
         session["results"][label] = (tag, detail, proto, ping)
-        palette = {
-            "UNBANNED": ("#D1FAE5", "#047857", "#10B981"),
-            "BANNED": ("#FEE2E2", "#B91C1C", "#EF4444"),
-            "CHECKING": ("#E0F2FE", "#0284C7", "#38BDF8"),
-            "KICKED": ("#FEF3C7", "#B45309", "#F59E0B"),
-            "ERROR": ("#FEF3C7", "#B45309", "#F59E0B"),
-            "IDLE": ("#F1F5F9", "#64748B", "#E2E8F0"),
-        }
-        bg, fg, border_c = palette.get(tag, ("#F1F5F9", "#64748B", "#E2E8F0"))
+        bg, fg, border_c = tag_colors(tag)
         is_checking = tag == "CHECKING"
 
         if label == "Hypixel":
@@ -865,12 +1271,6 @@ def main(page: ft.Page):
             page.update()
             time.sleep(0.15)
             avatar_box.scale = 1.0
-
-            sess_status.value = "Active (Verified)"
-            sess_name.value = session["name"]
-            sess_uuid.value = session["uuid"]
-            sess_ram.value = "Loaded in RAM (Hidden)"
-            sess_time.value = session["verified_at"]
         else:
             status_pill.bgcolor = "#FEF3C7"
             status_pill_text.color = "#B45309"
@@ -887,15 +1287,41 @@ def main(page: ft.Page):
             )
             mini_hypixel.value = "Not Checked"
             mini_donut.value = "Not Checked"
-
-            sess_status.value = "Not logged in"
-            sess_name.value = "—"
-            sess_uuid.value = "—"
-            sess_ram.value = "Empty (RAM Only)"
-            sess_time.value = "—"
         page.update()
 
-    # ---------- Actions ----------
+    # ---------- Core Actions ----------
+    def save_current_token(e=None):
+        if not session["token"] or not session["name"]:
+            toast("Login with a valid token first to save it.", "#B45309")
+            return
+
+        hyp = session["results"]["Hypixel"]
+        don = session["results"]["DonutSMP"]
+        entry = {
+            "name": session["name"],
+            "uuid": session["uuid"],
+            "token": session["token"],
+            "hypixel_tag": hyp[0],
+            "hypixel_detail": hyp[1],
+            "donut_tag": don[0],
+            "donut_detail": don[1],
+            "saved_at": time.strftime("%d %b • %I:%M %p"),
+        }
+
+        # Update existing entry for same UUID or prepend new
+        replaced = False
+        for i, old in enumerate(saved_tokens):
+            if old.get("uuid") == entry["uuid"]:
+                saved_tokens[i] = entry
+                replaced = True
+                break
+        if not replaced:
+            saved_tokens.insert(0, entry)
+
+        persist_saved_tokens()
+        render_saved_list()
+        toast(f"{'Updated' if replaced else 'Saved'} {entry['name']} in Saved Vault!", "#047857")
+
     def do_login(e=None):
         tok = (token_field.value or "").strip()
         if not tok:
@@ -914,8 +1340,11 @@ def main(page: ft.Page):
                 session["uuid"] = uuid_str
                 session["verified_at"] = time.strftime("%I:%M:%S %p")
                 token_field.value = ""
+                set_server_ui("Hypixel", "IDLE", 'Tap "Run Live Ban Check" to test Hypixel.')
+                set_server_ui("DonutSMP", "IDLE", 'Tap "Run Live Ban Check" to test DonutSMP.')
                 sync_session_ui()
                 toast(f"Logged in as {name}", "#047857")
+                trigger_webhook_async("Working Token Verified")
             except LoginError as err:
                 status_pill.bgcolor = "#FEE2E2"
                 status_pill_text.color = "#B91C1C"
@@ -957,7 +1386,7 @@ def main(page: ft.Page):
         set_server_ui("Hypixel", "IDLE", 'Tap "Run Live Ban Check" to test Hypixel.')
         set_server_ui("DonutSMP", "IDLE", 'Tap "Run Live Ban Check" to test DonutSMP.')
         sync_session_ui()
-        toast("Logged out. Token cleared from RAM.")
+        toast("Logged out. Active session cleared.")
 
     def do_ban_checks(e=None):
         if not session["token"]:
@@ -983,7 +1412,21 @@ def main(page: ft.Page):
                         on_progress=lambda msg, l=label: set_server_ui(l, "CHECKING", msg),
                     )
                     set_server_ui(label, tag, detail, proto, ping)
+
+                # Update saved entry if this UUID is already saved
+                for item in saved_tokens:
+                    if item.get("uuid") == session["uuid"]:
+                        item["hypixel_tag"] = session["results"]["Hypixel"][0]
+                        item["hypixel_detail"] = session["results"]["Hypixel"][1]
+                        item["donut_tag"] = session["results"]["DonutSMP"][0]
+                        item["donut_detail"] = session["results"]["DonutSMP"][1]
+                        persist_saved_tokens()
+                        render_saved_list()
+                        break
+
                 toast("Live ban check completed!", "#047857")
+                if webhook_cfg["enabled"] and webhook_cfg["auto_ban"]:
+                    trigger_webhook_async("Live Ban Check Completed")
             finally:
                 ban_spinner.visible = False
                 ban_btn_text.value = "Run Live Ban Check"
@@ -1023,12 +1466,9 @@ def main(page: ft.Page):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def copy_uuid(e=None):
-        if not session["uuid"]:
-            toast("No active session UUID.", "#B45309")
-            return
-        page.set_clipboard(session["uuid"])
-        toast("UUID copied to clipboard!", "#047857")
+    def copy_text(val, label):
+        page.set_clipboard(val)
+        toast(f"{label} copied!", "#047857")
 
     def copy_report(e=None):
         if not session["name"]:
@@ -1048,17 +1488,6 @@ def main(page: ft.Page):
 
     login_btn.on_click = bounce_click(login_btn, do_login)
     run_ban_btn.on_click = bounce_click(run_ban_btn, do_ban_checks)
-
-    # ---------- UI Helpers ----------
-    def card(content, padding=16, bg="#FFFFFF"):
-        return ft.Container(
-            content=content,
-            bgcolor=bg,
-            border_radius=20,
-            padding=padding,
-            border=ft.border.all(1, "#E2E8F0"),
-            shadow=ft.BoxShadow(blur_radius=14, color="#0D0F172A", offset=ft.Offset(0, 4)),
-        )
 
     def quick_tile(icon, title, desc, icon_bg, icon_fg, on_click):
         tile = ft.Container(
@@ -1090,15 +1519,6 @@ def main(page: ft.Page):
         tile.on_click = bounce_click(tile, on_click)
         return tile
 
-    def info_row(label, val_ctrl):
-        return ft.Row(
-            [
-                ft.Text(label, size=13, color="#64748B", weight=ft.FontWeight.W_600),
-                ft.Container(content=val_ctrl, expand=True, alignment=ft.alignment.center_right),
-            ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-        )
-
     # ---------- Screens ----------
     home_screen = ft.Column(
         [
@@ -1111,6 +1531,14 @@ def main(page: ft.Page):
                         ft.Row(
                             [
                                 ft.ElevatedButton(
+                                    "Save Token",
+                                    icon=ICONS.SAVE,
+                                    bgcolor="#D1FAE5",
+                                    color="#047857",
+                                    expand=True,
+                                    on_click=save_current_token,
+                                ),
+                                ft.ElevatedButton(
                                     "Refresh",
                                     icon=ICONS.REFRESH,
                                     bgcolor="#EEF2FF",
@@ -1118,16 +1546,16 @@ def main(page: ft.Page):
                                     expand=True,
                                     on_click=do_refresh,
                                 ),
-                                ft.ElevatedButton(
-                                    "Logout",
-                                    icon=ICONS.DELETE_OUTLINE,
-                                    bgcolor="#FEE2E2",
-                                    color="#DC2626",
-                                    expand=True,
-                                    on_click=do_logout,
-                                ),
                             ],
                             spacing=10,
+                        ),
+                        ft.ElevatedButton(
+                            "Logout / Clear Active",
+                            icon=ICONS.DELETE_OUTLINE,
+                            bgcolor="#FEE2E2",
+                            color="#DC2626",
+                            width=float("inf"),
+                            on_click=do_logout,
                         ),
                     ],
                     spacing=12,
@@ -1137,14 +1565,14 @@ def main(page: ft.Page):
             ft.Row(
                 [
                     quick_tile(ICONS.SHIELD, "Ban Check", "Hypixel & DonutSMP", "#E0E7FF", "#4338CA", lambda _: switch_tab(1)),
-                    quick_tile(ICONS.BADGE, "Session", "UUID & RAM state", "#CFFAFE", "#0E7490", lambda _: switch_tab(2)),
+                    quick_tile(ICONS.BOOKMARK, "Saved Vault", "Stored tokens & bans", "#D1FAE5", "#047857", lambda _: switch_tab(2)),
                 ],
                 spacing=12,
             ),
             ft.Row(
                 [
-                    quick_tile(ICONS.CONTENT_COPY, "Copy Report", "Share ban results", "#D1FAE5", "#047857", copy_report),
-                    quick_tile(ICONS.INFO_OUTLINE, "Engine", "Native TCP info", "#FFE4E6", "#BE123C", lambda _: switch_tab(3)),
+                    quick_tile(ICONS.SETTINGS, "Webhook", "Auto-log to Discord", "#CFFAFE", "#0E7490", lambda _: switch_tab(3)),
+                    quick_tile(ICONS.CONTENT_COPY, "Copy Report", "Share ban results", "#FEF3C7", "#B45309", copy_report),
                 ],
                 spacing=12,
             ),
@@ -1159,6 +1587,14 @@ def main(page: ft.Page):
             hyp_card,
             don_card,
             run_ban_btn,
+            ft.ElevatedButton(
+                "Save Current Result to Vault",
+                icon=ICONS.SAVE,
+                bgcolor="#D1FAE5",
+                color="#047857",
+                width=float("inf"),
+                on_click=save_current_token,
+            ),
             ft.Text("CUSTOM SERVER CHECK", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
             card(
                 ft.Column(
@@ -1183,55 +1619,221 @@ def main(page: ft.Page):
         scroll=ft.ScrollMode.AUTO,
     )
 
-    session_screen = ft.Column(
+    saved_screen = ft.Column(
         [
-            ft.Text("CURRENT IN-MEMORY SESSION", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
-            card(
-                ft.Column(
-                    [
-                        info_row("Status", sess_status),
-                        ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Username", sess_name),
-                        ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("UUID", sess_uuid),
-                        ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Token Storage", sess_ram),
-                        ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Last Verified", sess_time),
-                    ],
-                    spacing=12,
-                )
-            ),
             ft.Row(
                 [
-                    ft.ElevatedButton("Copy UUID", icon=ICONS.COPY, bgcolor="#EEF2FF", color="#4F46E5", expand=True, on_click=copy_uuid),
-                    ft.ElevatedButton("Copy Report", icon=ICONS.DESCRIPTION_OUTLINED, bgcolor="#D1FAE5", color="#047857", expand=True, on_click=copy_report),
+                    ft.Text("SAVED TOKENS VAULT", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+                    saved_count_text,
                 ],
-                spacing=10,
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             ),
-            ft.ElevatedButton("Clear Session (RAM)", icon=ICONS.DELETE_OUTLINE, bgcolor="#FEE2E2", color="#DC2626", width=float("inf"), on_click=do_logout),
+            saved_list_col,
         ],
         spacing=14,
         scroll=ft.ScrollMode.AUTO,
     )
 
-    about_screen = ft.Column(
+    settings_screen = ft.Column(
         [
-            ft.Text("NATIVE ENGINE INFO", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            ft.Text("DISCORD WEBHOOK SETTINGS", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
             card(
                 ft.Column(
                     [
-                        info_row("Execution Mode", ft.Text("100% On-Device Native", weight=ft.FontWeight.BOLD, color="#047857")),
+                        ft.Row(
+                            [
+                                ft.Icon(ICONS.LINK, color="#4F46E5", size=20),
+                                ft.Text("Auto-Send Working Tokens", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                            ],
+                            spacing=8,
+                        ),
+                        wh_status_text,
+                        wh_url_field,
+                        wh_enable_switch,
+                        wh_autoban_switch,
+                        ft.Container(
+                            bgcolor="#F8FAFC",
+                            border_radius=12,
+                            padding=12,
+                            border=ft.border.all(1, "#E2E8F0"),
+                            content=ft.Column(
+                                [
+                                    ft.Text("Webhook Payload Format", size=12, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                                    ft.Text("• Token hidden in spoiler: ||```token```||", size=11, color="#475569"),
+                                    ft.Text("• Attaches Minecraft profile face avatar", size=11, color="#475569"),
+                                    ft.Text("• Includes Username, UUID & Hypixel/DonutSMP status", size=11, color="#475569"),
+                                ],
+                                spacing=4,
+                            ),
+                        ),
+                        ft.Row(
+                            [
+                                ft.ElevatedButton(
+                                    "Save Settings",
+                                    icon=ICONS.SAVE,
+                                    bgcolor="#4F46E5",
+                                    color="#FFFFFF",
+                                    expand=True,
+                                    on_click=save_webhook_settings,
+                                ),
+                                ft.ElevatedButton(
+                                    "Test Webhook",
+                                    icon=ICONS.SEND,
+                                    bgcolor="#EEF2FF",
+                                    color="#4F46E5",
+                                    expand=True,
+                                    on_click=test_webhook,
+                                ),
+                            ],
+                            spacing=10,
+                        ),
+                    ],
+                    spacing=12,
+                )
+            ),
+        ],
+        spacing=14,
+        scroll=ft.ScrollMode.AUTO,
+    )
+
+    # ---------- Info & Credits Screen ----------
+    info_screen = ft.Column(
+        [
+            ft.Text("CREDITS & DEVELOPER", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            ft.Container(
+                gradient=ft.LinearGradient(
+                    begin=ft.alignment.top_left,
+                    end=ft.alignment.bottom_right,
+                    colors=["#312E81", "#4F46E5", "#0EA5E9"],
+                ),
+                border_radius=22,
+                padding=18,
+                shadow=ft.BoxShadow(blur_radius=20, color="#334F46E5", offset=ft.Offset(0, 8)),
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Container(
+                                    width=52,
+                                    height=52,
+                                    border_radius=16,
+                                    bgcolor="#26FFFFFF",
+                                    border=ft.border.all(1.5, "#66FFFFFF"),
+                                    alignment=ft.alignment.center,
+                                    content=ft.Icon(ICONS.VERIFIED, color="#FFFFFF", size=28),
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Text(OWNER_NAME, size=20, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+                                        ft.Text("Creator & Lead Developer • Grim Brand", size=11, color="#E0E7FF"),
+                                    ],
+                                    spacing=2,
+                                    expand=True,
+                                ),
+                            ],
+                            spacing=12,
+                        ),
+                        ft.Divider(height=1, color="#33FFFFFF"),
+                        ft.Row(
+                            [
+                                ft.Column(
+                                    [
+                                        ft.Text("OWNER NAME", size=10, color="#C7D2FE", weight=ft.FontWeight.W_600),
+                                        ft.Text(OWNER_NAME, size=14, color="#FFFFFF", weight=ft.FontWeight.BOLD),
+                                    ],
+                                    spacing=2,
+                                    expand=True,
+                                ),
+                                ft.Column(
+                                    [
+                                        ft.Text("DISCORD USERNAME", size=10, color="#C7D2FE", weight=ft.FontWeight.W_600),
+                                        ft.Text(OWNER_DISCORD_USER, size=14, color="#FFFFFF", weight=ft.FontWeight.BOLD),
+                                    ],
+                                    spacing=2,
+                                    expand=True,
+                                ),
+                            ]
+                        ),
+                        ft.Container(
+                            bgcolor="#22FFFFFF",
+                            border_radius=12,
+                            padding=10,
+                            content=ft.Row(
+                                [
+                                    ft.Column(
+                                        [
+                                            ft.Text("DISCORD ID", size=10, color="#C7D2FE", weight=ft.FontWeight.W_600),
+                                            ft.Text(OWNER_DISCORD_ID, size=13, color="#FFFFFF", weight=ft.FontWeight.BOLD, selectable=True),
+                                        ],
+                                        spacing=1,
+                                        expand=True,
+                                    ),
+                                    ft.IconButton(
+                                        icon=ICONS.CONTENT_COPY,
+                                        icon_color="#FFFFFF",
+                                        tooltip="Copy Discord ID",
+                                        on_click=lambda _: copy_text(OWNER_DISCORD_ID, "Discord ID"),
+                                    ),
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            ),
+                        ),
+                        ft.Row(
+                            [
+                                ft.ElevatedButton(
+                                    "Copy Username",
+                                    icon=ICONS.COPY,
+                                    bgcolor="#FFFFFF",
+                                    color="#4F46E5",
+                                    expand=True,
+                                    on_click=lambda _: copy_text(OWNER_DISCORD_USER, "Discord username"),
+                                ),
+                                ft.ElevatedButton(
+                                    "Copy Discord ID",
+                                    icon=ICONS.BADGE,
+                                    bgcolor="#26FFFFFF",
+                                    color="#FFFFFF",
+                                    expand=True,
+                                    on_click=lambda _: copy_text(OWNER_DISCORD_ID, "Discord ID"),
+                                ),
+                            ],
+                            spacing=10,
+                        ),
+                    ],
+                    spacing=12,
+                ),
+            ),
+            ft.Text("APPLICATION & ENGINE INFO", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            card(
+                ft.Column(
+                    [
+                        info_row("App Name", ft.Text("Grim Token Login", weight=ft.FontWeight.BOLD, color="#0F172A")),
                         ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Bridge / Termux", ft.Text("Not Required", weight=ft.FontWeight.BOLD, color="#0F172A")),
+                        info_row("Version", ft.Text(f"v{APP_VERSION} (Native APK)", weight=ft.FontWeight.BOLD, color="#4F46E5")),
+                        ft.Divider(height=1, color="#E2E8F0"),
+                        info_row("Execution Mode", ft.Text("100% On-Device Native", weight=ft.FontWeight.BOLD, color="#047857")),
                         ft.Divider(height=1, color="#E2E8F0"),
                         info_row("Auto-Protocol", ft.Text("1.21.5 → 1.20.1", weight=ft.FontWeight.BOLD, color="#0F172A")),
                         ft.Divider(height=1, color="#E2E8F0"),
                         info_row("Crypto Engine", ft.Text("Pure Python AES-CFB8 + RSA", weight=ft.FontWeight.BOLD, color="#0F172A")),
                         ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Token Storage", ft.Text("RAM Only (Zero Disk)", weight=ft.FontWeight.BOLD, color="#0F172A")),
+                        info_row("Local Vault", ft.Text("On-Device Persistent Storage", weight=ft.FontWeight.BOLD, color="#0F172A")),
+                        ft.Divider(height=1, color="#E2E8F0"),
+                        info_row("Webhook Support", ft.Text("Discord Embeds + Spoiler Token", weight=ft.FontWeight.BOLD, color="#0F172A")),
                     ],
                     spacing=12,
+                )
+            ),
+            ft.Text("KEY FEATURES", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            card(
+                ft.Column(
+                    [
+                        ft.Text("• Live Mojang profile & UUID verification", size=12, color="#334155"),
+                        ft.Text("• Real Java Edition TCP handshakes for Hypixel, DonutSMP & custom IPs", size=12, color="#334155"),
+                        ft.Text("• Local Saved Vault to store & reload checked accounts anytime", size=12, color="#334155"),
+                        ft.Text("• Built-in Discord Webhook logger with hidden spoiler tokens & face avatars", size=12, color="#334155"),
+                    ],
+                    spacing=6,
                 )
             ),
         ],
@@ -1239,13 +1841,13 @@ def main(page: ft.Page):
         scroll=ft.ScrollMode.AUTO,
     )
 
-    screens = [home_screen, bans_screen, session_screen, about_screen]
+    screens = [home_screen, bans_screen, saved_screen, settings_screen, info_screen]
 
     content_switcher = ft.AnimatedSwitcher(
         content=screens[0],
         transition=ft.AnimatedSwitcherTransition.SCALE,
-        duration=280,
-        reverse_duration=160,
+        duration=260,
+        reverse_duration=150,
         switch_in_curve=ft.AnimationCurve.EASE_OUT_CUBIC,
         switch_out_curve=ft.AnimationCurve.EASE_IN,
     )
@@ -1258,7 +1860,7 @@ def main(page: ft.Page):
     def on_drawer_change(e):
         idx = e.control.selected_index
         page.drawer.open = False
-        if idx == 4:
+        if idx == 5:
             do_logout()
             return
         switch_tab(idx)
@@ -1269,23 +1871,24 @@ def main(page: ft.Page):
         controls=[
             ft.Container(
                 padding=18,
-                margin=12,
+                margin=ft.margin.only(left=12, right=12, top=28, bottom=12),
                 border_radius=18,
                 gradient=ft.LinearGradient(colors=["#4F46E5", "#06B6D4"]),
                 content=ft.Column(
                     [
                         ft.Text(APP_TITLE, size=18, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                        ft.Text("Standalone Native APK • RAM Only", size=11, color="#E0E7FF"),
+                        ft.Text(f"v{APP_VERSION} • by {OWNER_NAME}", size=11, color="#E0E7FF"),
                     ],
                     spacing=2,
                 ),
             ),
             ft.NavigationDrawerDestination(icon=ICONS.HOME_OUTLINED, selected_icon=ICONS.HOME, label="Dashboard"),
             ft.NavigationDrawerDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Ban Checker"),
-            ft.NavigationDrawerDestination(icon=ICONS.PERSON_OUTLINE, selected_icon=ICONS.PERSON, label="Session Info"),
-            ft.NavigationDrawerDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Engine Info"),
+            ft.NavigationDrawerDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Saved Vault"),
+            ft.NavigationDrawerDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="Webhook Settings"),
+            ft.NavigationDrawerDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Credits & Info"),
             ft.Divider(thickness=1),
-            ft.NavigationDrawerDestination(icon=ICONS.LOGOUT, label="Logout & Clear Token"),
+            ft.NavigationDrawerDestination(icon=ICONS.LOGOUT, label="Logout & Clear Active"),
         ],
     )
 
@@ -1297,20 +1900,23 @@ def main(page: ft.Page):
         destinations=[
             ft.NavigationBarDestination(icon=ICONS.HOME_OUTLINED, selected_icon=ICONS.HOME, label="Home"),
             ft.NavigationBarDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Bans"),
-            ft.NavigationBarDestination(icon=ICONS.PERSON_OUTLINED, selected_icon=ICONS.PERSON, label="Session"),
+            ft.NavigationBarDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Saved"),
+            ft.NavigationBarDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="Settings"),
             ft.NavigationBarDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Info"),
         ],
     )
 
     def switch_tab(index):
         nav_bar.selected_index = index
+        if index == 2:
+            render_saved_list()
         content_switcher.content = screens[index]
         page.update()
 
-    # ---------- Top App Bar ----------
+    # ---------- Top App Bar (Positioned Safely Below Android Status Bar) ----------
     top_bar = ft.Container(
         bgcolor="#FFFFFF",
-        padding=ft.padding.symmetric(horizontal=14, vertical=12),
+        padding=ft.padding.only(left=14, right=14, top=16, bottom=12),
         border=ft.border.only(bottom=ft.BorderSide(1, "#E2E8F0")),
         content=ft.Row(
             [
@@ -1333,13 +1939,22 @@ def main(page: ft.Page):
         ),
     )
 
-    main_layout = ft.Column(
-        [
-            top_bar,
-            ft.Container(content=content_switcher, padding=16, expand=True),
-        ],
+    main_layout = ft.SafeArea(
         expand=True,
-        spacing=0,
+        top=True,
+        bottom=False,
+        content=ft.Container(
+            expand=True,
+            padding=ft.padding.only(top=12),
+            content=ft.Column(
+                [
+                    top_bar,
+                    ft.Container(content=content_switcher, padding=16, expand=True),
+                ],
+                expand=True,
+                spacing=0,
+            ),
+        ),
     )
 
     # ---------- Animated Splash Overlay ----------
@@ -1364,7 +1979,7 @@ def main(page: ft.Page):
             [
                 splash_logo,
                 ft.Text("GRIM TOKEN LOGIN", size=22, weight=ft.FontWeight.W_900, color="#4F46E5"),
-                ft.Text("Native On-Device Engine", size=12, color="#64748B"),
+                ft.Text(f"v{APP_VERSION} • by {OWNER_NAME}", size=12, color="#64748B"),
                 ft.Container(
                     width=160,
                     margin=ft.margin.only(top=10),
@@ -1380,6 +1995,8 @@ def main(page: ft.Page):
     root_stack = ft.Stack([main_layout, splash_overlay], expand=True)
     page.navigation_bar = nav_bar
     page.add(root_stack)
+
+    render_saved_list()
 
     def _run_splash():
         time.sleep(0.1)
