@@ -45,8 +45,8 @@ jobs:
             echo "Using persistent release signing keystore for in-place APK updates..."
             echo "$KEYSTORE_B64" | base64 --decode > grim-release.jks
             flet build apk \
-              --build-version 6.2.0 \
-              --build-number 8 \
+              --build-version 6.3.0 \
+              --build-number 9 \
               --android-signing-key-store "$(pwd)/grim-release.jks" \
               --android-signing-key-store-password "$KEYSTORE_PASS" \
               --android-signing-key-alias "$KEY_ALIAS" \
@@ -54,11 +54,11 @@ jobs:
             rm -f grim-release.jks
           else
             echo "WARNING: Release keystore secrets not configured; building with default debug key."
-            flet build apk --build-version 6.2.0 --build-number 8
+            flet build apk --build-version 6.3.0 --build-number 9
           fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: grim-token-login-apk
+          name: grim-token-checker-apk
           path: build/apk/*.apk

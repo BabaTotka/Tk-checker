@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grim Token Login v6.0.0 - Master Overhaul (Glassmorphism Native Flet Android App).
+"""Grim Token Checker v6.0.0 - Master Overhaul (Glassmorphism Native Flet Android App).
 
 Highlights:
   - Separate Checking Categories: Single Token Check | Multi Token Check | Independent Ban Check
@@ -33,10 +33,10 @@ import zlib
 import flet as ft
 
 # ===================== CONFIGURATION =====================
-APP_TITLE = "Grim Token"
-APP_SUBTITLE = "v6.2 Complete"
-APP_VERSION = "6.2.0"
-APP_BUILD_NUMBER = 8
+APP_TITLE = "Grim Token Checker"
+APP_SUBTITLE = "v6.3 Glass Edition"
+APP_VERSION = "6.3.0"
+APP_BUILD_NUMBER = 9
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
@@ -96,18 +96,20 @@ EMOJI_LABELS = [
     ("file", "Token File Emoji"),
 ]
 
-# 15-Slot DonutSMP Multi-API Pool (auto-rotates & skips failed/rate-limited slots):
-#   Slots  1-5 : Official DonutSMP API keys (api.donutsmp.net/v1/stats/{user})
-#   Slots  6-10: DonutStats.org API keys (donutstats.org/api/v1/player/{user})
-#   Slot   11  : Keyless DonutStats.org public player page fallback
-#   Slot   12  : Keyless DonutStats.ink public player fallback
-#   Slots 13-15: Custom user JSON API endpoints (url or url|bearer_key)
-DEFAULT_DONUT_POOL = {
-    "official_keys": [],
-    "donutstats_keys": [],
-    "custom_endpoints": [],
-    "use_keyless_fallback": True,
-}
+# Built-in Rotating DonutSMP Multi-API Pool (managed directly in code, no manual Settings box)
+# Automatically rotates on every failure / HTTP 429 / timeout with a 60s cooldown per slot.
+BUILTIN_DONUT_APIS = [
+    {"slot": 1, "name": "DonutStats.org Public", "kind": "html", "url": "https://donutstats.org/player/{user}", "headers": {"Accept": "text/html,application/xhtml+xml"}},
+    {"slot": 2, "name": "DonutStats.ink Public", "kind": "auto", "url": "https://donutstats.ink/player/{user}", "headers": {"Accept": "application/json,text/html"}},
+    {"slot": 3, "name": "DonutStats.org API", "kind": "json", "url": "https://donutstats.org/api/v1/player/{user}", "headers": {"Accept": "application/json"}},
+    {"slot": 4, "name": "DonutStats.org Lookup", "kind": "auto", "url": "https://donutstats.org/api/player/{user}", "headers": {"Accept": "application/json,text/html"}},
+    {"slot": 5, "name": "DonutStats.ink API", "kind": "auto", "url": "https://donutstats.ink/api/v1/player/{user}", "headers": {"Accept": "application/json,text/html"}},
+    {"slot": 6, "name": "DonutSMP Public v1", "kind": "json", "url": "https://api.donutsmp.net/v1/stats/{user}", "headers": {"Accept": "application/json"}},
+    {"slot": 7, "name": "DonutSMP Public Lookup", "kind": "json", "url": "https://api.donutsmp.net/v1/lookup/{user}", "headers": {"Accept": "application/json"}},
+    {"slot": 8, "name": "DonutStats.org Stats", "kind": "html", "url": "https://donutstats.org/stats/{user}", "headers": {"Accept": "text/html,application/xhtml+xml"}},
+    {"slot": 9, "name": "DonutStats.ink Stats", "kind": "auto", "url": "https://donutstats.ink/stats/{user}", "headers": {"Accept": "application/json,text/html"}},
+    {"slot": 10, "name": "DonutStats.org Search", "kind": "auto", "url": "https://donutstats.org/api/v1/search?q={user}", "headers": {"Accept": "application/json"}},
+]
 STORAGE_KEY_SETTINGS = "grim_settings_v6"
 STORAGE_KEY_THEME = "grim_theme_mode_v6"
 STORAGE_KEY_PIN_HASH = "grim_pin_hash_v4"
@@ -125,10 +127,21 @@ DEVELOPER_SUPPORT_DISCLOSURE = (
 # Easy-to-update What's New announcements (just add a dict at the top for future versions)
 WHATS_NEW_UPDATES = [
     {
+        "version": "v6.3.0",
+        "title": "Grim Token Checker • HTTP 403 Fix, Compact CV2 & Auto-Rotating APIs",
+        "date": "25 Dec 2026",
+        "is_new": True,
+        "description": (
+            "Renamed to Grim Token Checker with a custom launcher icon, fixed Mojang session/join "
+            "HTTP 403 WAF errors with Java client headers & clear error parsing, tightened the CV2 "
+            "webhook layout, and moved the rotating DonutSMP API pool directly into code."
+        ),
+    },
+    {
         "version": "v6.2.0",
         "title": "CV2 Panel + [username-token.txt], Emoji Customizer & Secret Guard",
         "date": "25 Dec 2026",
-        "is_new": True,
+        "is_new": False,
         "description": (
             "Restored Discord Components V2 (CV2) panel with attached [username-token.txt] and capes.txt, "
             "restored full 10-slot CV2 Emoji Customizer in Settings, added Saved Vault webhook & copy actions, "
@@ -672,19 +685,21 @@ def send_discord_cv2_webhook(
         file_components.append({"type": 10, "content": f"{em['capes']} `capes.txt` ({len(cape_names)} capes)"})
         file_components.append({"type": 13, "file": {"url": "attachment://capes.txt"}})
 
-    # Assemble clean, aesthetic CV2 Container children
+    # Assemble short, clean, aesthetic CV2 Container children
+    cape_preview = ", ".join(cape_names[:5]) + ("..." if len(cape_names) > 5 else "") if cape_names else "None"
+    money_line = f"`{money_val}`" + (f" • `{shards_val}` shards" if shards_val not in ("—", "Unavailable") else "")
+
+    header_lines = f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`\n"
+    if account_id:
+        header_lines += f"-# {category} • `{account_id}`"
+    else:
+        header_lines += f"-# {category} • {account_status}"
+
     container_children = [
         {
             "type": 9,
             "components": [
-                {
-                    "type": 10,
-                    "content": f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`\n-# {category} • {account_status}",
-                },
-                {
-                    "type": 10,
-                    "content": f"**UUID:** `{account_id}`" if account_id else f"**Mode:** `{category}`",
-                },
+                {"type": 10, "content": header_lines},
             ],
             "accessory": {
                 "type": 11,
@@ -694,56 +709,30 @@ def send_discord_cv2_webhook(
         }
     ]
 
+    info_lines = []
     if hyp_res or don_res:
-        container_children.append({"type": 14, "divider": True, "spacing": 1})
-        container_children.append(
-            {
-                "type": 10,
-                "content": (
-                    f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n"
-                    f"> `{hyp_clean}`\n\n"
-                    f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n"
-                    f"> `{don_clean}`"
-                ),
-            }
-        )
-
+        info_lines.append(f"{em['hypixel']} **Hypixel:** {_status_badge(hyp_tag)}\n> `{hyp_clean}`")
+        info_lines.append(f"{em['donut']} **DonutSMP:** {_status_badge(don_tag)}\n> `{don_clean}`")
     if display_name:
-        cape_preview = ", ".join(cape_names[:6]) + ("..." if len(cape_names) > 6 else "") if cape_names else "None"
-        money_line = f"`{money_val}`" + (f" • Shards: `{shards_val}`" if shards_val not in ("—", "Unavailable") else "")
-        container_children.append({"type": 14, "divider": True, "spacing": 1})
-        container_children.append(
-            {
-                "type": 10,
-                "content": (
-                    f"{em['capes']} **Capes ({len(cape_names)}):** `{cape_preview}`\n"
-                    f"{em['money']} **Donut Money:** {money_line}"
-                ),
-            }
+        info_lines.append(f"{em['capes']} **Capes ({len(cape_names)}):** `{cape_preview}` • {em['money']} **Donut:** {money_line}")
+    if isinstance(batch_stats, dict):
+        info_lines.append(
+            f"**Batch:** `{batch_stats.get('processed', 0)}` total • "
+            f"`{batch_stats.get('success', 0)}` valid • `{batch_stats.get('failed', 0)}` failed"
         )
 
-    if isinstance(batch_stats, dict):
+    if info_lines:
         container_children.append({"type": 14, "divider": True, "spacing": 1})
-        container_children.append(
-            {
-                "type": 10,
-                "content": (
-                    f"**Processed:** `{batch_stats.get('processed', 0)}` • "
-                    f"**Success:** `{batch_stats.get('success', 0)}` • "
-                    f"**Failed:** `{batch_stats.get('failed', 0)}`"
-                ),
-            }
-        )
+        container_children.append({"type": 10, "content": "\n".join(info_lines)})
 
     if file_components:
         container_children.append({"type": 14, "divider": True, "spacing": 1})
         container_children.extend(file_components)
 
-    container_children.append({"type": 14, "divider": True, "spacing": 1})
     container_children.append(
         {
             "type": 10,
-            "content": f"-# Grim Token v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})",
+            "content": f"-# {APP_TITLE} v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})",
         }
     )
 
@@ -1011,112 +1000,38 @@ def _extract_stats_from_html(html_text):
     return money_val, shards_val
 
 
-def build_donut_api_slots(pool_cfg):
-    """Build up to 15 ordered API slots from user's pool configuration."""
-    cfg = pool_cfg if isinstance(pool_cfg, dict) else DEFAULT_DONUT_POOL
-    slots = []
-
-    # Slots 1-5: Official DonutSMP API (api.donutsmp.net/v1/stats/{user})
-    for idx, k in enumerate((cfg.get("official_keys") or [])[:5], 1):
-        key = (k or "").strip()
-        if key:
-            slots.append({
-                "slot": idx,
-                "name": f"Official API #{idx}",
-                "kind": "json",
-                "url": "https://api.donutsmp.net/v1/stats/{user}",
-                "headers": {"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            })
-
-    # Slots 6-10: DonutStats.org REST API (donutstats.org/api/v1/player/{user})
-    for idx, k in enumerate((cfg.get("donutstats_keys") or [])[:5], 1):
-        key = (k or "").strip()
-        if key:
-            slots.append({
-                "slot": 5 + idx,
-                "name": f"DonutStats API #{idx}",
-                "kind": "json",
-                "url": "https://donutstats.org/api/v1/player/{user}",
-                "headers": {"Authorization": f"Bearer {key}", "x-api-key": key, "Accept": "application/json"},
-            })
-
-    # Slots 11-12: Keyless Public Web Fallbacks (no API key required)
-    if cfg.get("use_keyless_fallback", True):
-        slots.append({
-            "slot": 11,
-            "name": "DonutStats.org Public #11",
-            "kind": "html",
-            "url": "https://donutstats.org/player/{user}",
-            "headers": {"Accept": "text/html,application/xhtml+xml"},
-        })
-        slots.append({
-            "slot": 12,
-            "name": "DonutStats.ink Public #12",
-            "kind": "auto",
-            "url": "https://donutstats.ink/player/{user}",
-            "headers": {"Accept": "application/json,text/html"},
-        })
-
-    # Slots 13-15: Custom User JSON Endpoints (format: url or url|bearer_key)
-    for idx, raw_ep in enumerate((cfg.get("custom_endpoints") or [])[:3], 1):
-        line = (raw_ep or "").strip()
-        if not line:
-            continue
-        if "|" in line:
-            ep_url, ep_key = [p.strip() for p in line.split("|", 1)]
-        else:
-            ep_url, ep_key = line, ""
-        if not ep_url.startswith("http"):
-            continue
-        hdrs = {"Accept": "application/json,text/html"}
-        if ep_key:
-            hdrs["Authorization"] = f"Bearer {ep_key}"
-            hdrs["x-api-key"] = ep_key
-        slots.append({
-            "slot": 12 + idx,
-            "name": f"Custom API #{idx}",
-            "kind": "auto",
-            "url": ep_url,
-            "headers": hdrs,
-        })
-
-    return slots
+_DONUT_ROTATE_IDX = {"i": 0}
 
 
-def fetch_donut_stats(username, pool_or_key, force_all=False):
-    """Query DonutSMP stats with automatic 15-slot failover & cooldown rotation."""
+def build_donut_api_slots(pool_cfg=None):
+    """Return the built-in rotating DonutSMP API slots."""
+    return list(BUILTIN_DONUT_APIS)
+
+
+def fetch_donut_stats(username, pool_or_key=None, force_all=False):
+    """Query DonutSMP stats by rotating through BUILTIN_DONUT_APIS with 60s cooldown skipping."""
     if not username:
         return {"available": False, "money_raw": None, "money_fmt": "Unavailable", "shards_fmt": "—", "source": "None", "tried": 0}
 
-    # Backwards-compatible if a single string key is passed
-    if isinstance(pool_or_key, str):
-        pool_cfg = {
-            "official_keys": [pool_or_key.strip()] if pool_or_key.strip() else [],
-            "donutstats_keys": [],
-            "custom_endpoints": [],
-            "use_keyless_fallback": True,
-        }
-    else:
-        pool_cfg = pool_or_key or DEFAULT_DONUT_POOL
-
-    slots = build_donut_api_slots(pool_cfg)
+    slots = list(BUILTIN_DONUT_APIS)
     if not slots:
-        return {"available": False, "money_raw": None, "money_fmt": "Unavailable", "shards_fmt": "—", "source": "No APIs Configured", "tried": 0}
+        return {"available": False, "money_raw": None, "money_fmt": "Unavailable", "shards_fmt": "—", "source": "No APIs", "tried": 0}
+
+    # Rotate starting slot so load is spread across APIs
+    start = _DONUT_ROTATE_IDX["i"] % len(slots)
+    ordered = slots[start:] + slots[:start]
 
     now = time.time()
     tried = 0
     encoded_user = urllib.parse.quote(username)
 
-    for slot in slots:
+    for offset, slot in enumerate(ordered):
         sid = slot["slot"]
-        cd_until = _DONUT_SLOT_COOLDOWNS.get(sid, 0.0)
-        if not force_all and now < cd_until:
+        if not force_all and now < _DONUT_SLOT_COOLDOWNS.get(sid, 0.0):
             continue
 
         tried += 1
         req_url = slot["url"].replace("{user}", encoded_user).replace("{username}", encoded_user)
-        if "{user}" not in slot["url"] and "{username}" not in slot["url"] and not req_url.endswith(encoded_user):
-            req_url = req_url.rstrip("/") + "/" + encoded_user
 
         try:
             status, body = _http_request(req_url, headers=slot["headers"])
@@ -1147,6 +1062,7 @@ def fetch_donut_stats(username, pool_or_key, force_all=False):
             _DONUT_SLOT_COOLDOWNS.pop(sid, None)
             _DONUT_LAST_ACTIVE_SLOT["name"] = slot["name"]
             _DONUT_LAST_ACTIVE_SLOT["slot_id"] = sid
+            _DONUT_ROTATE_IDX["i"] = (start + offset + 1) % len(slots)
             return {
                 "available": True,
                 "money_raw": money_raw,
@@ -1161,25 +1077,65 @@ def fetch_donut_stats(username, pool_or_key, force_all=False):
         "money_raw": None,
         "money_fmt": "Unavailable",
         "shards_fmt": "—",
-        "source": f"All {tried} tried APIs unavailable",
+        "source": f"All {tried} APIs unavailable",
         "tried": tried,
     }
 
 
 def mojang_join_server(token, raw_uuid, server_hash):
+    """Authenticate Minecraft server join with standard Java client headers to avoid Mojang WAF 403."""
+    clean_uuid = (raw_uuid or "").replace("-", "").lower()
     payload = json.dumps({
-        "accessToken": token,
-        "selectedProfile": raw_uuid,
+        "accessToken": (token or "").strip(),
+        "selectedProfile": clean_uuid,
         "serverId": server_hash,
     }).encode("utf-8")
-    status, _ = _http_request(
-        SESSION_JOIN_URL,
-        headers={"Content-Type": "application/json"},
-        data=payload,
-        method="POST",
-    )
-    if status not in (200, 204):
-        raise LoginError(f"Mojang session join rejected (HTTP {status}).")
+
+    # Mojang sessionserver WAF often rejects custom User-Agents with HTTP 403; use standard Java/MC headers
+    user_agents = [
+        "Java/17.0.10",
+        "Minecraft/1.21.4",
+    ]
+    last_status = 0
+    last_body = ""
+    for ua in user_agents:
+        status, body = _http_request(
+            SESSION_JOIN_URL,
+            headers={
+                "User-Agent": ua,
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "*/*",
+                "Content-Length": str(len(payload)),
+            },
+            data=payload,
+            method="POST",
+        )
+        if status in (200, 204):
+            return
+        last_status, last_body = status, body
+        if status != 403:
+            break
+
+    # Parse exact Mojang error message so user sees the real reason (e.g. multiplayer disabled vs expired token)
+    detail = ""
+    try:
+        err_obj = json.loads(last_body or "{}")
+        err_name = err_obj.get("error", "")
+        err_msg = err_obj.get("errorMessage", "")
+        if "InsufficientPrivileges" in err_name or "multiplayer" in err_msg.lower():
+            detail = "Xbox multiplayer disabled or Mojang global ban"
+        elif "InvalidCredentials" in err_name or "Invalid token" in err_msg:
+            detail = "Token expired or revoked"
+        elif err_msg:
+            detail = err_msg[:100]
+        elif err_name:
+            detail = err_name
+    except ValueError:
+        if "cloudfront" in (last_body or "").lower() or "<html" in (last_body or "").lower():
+            detail = "IP temporarily blocked by Mojang WAF (try different network)"
+
+    msg = f"Mojang session join rejected (HTTP {last_status}: {detail})." if detail else f"Mojang session join rejected (HTTP {last_status})."
+    raise LoginError(msg)
 
 
 class MCConn:
@@ -2905,36 +2861,7 @@ def main(page: ft.Page):
                 row_ctrls.append(ft.Container(content=tf, expand=True))
             emoji_grid_rows.append(ft.Row(row_ctrls, spacing=8))
 
-        active_slots_count = len(build_donut_api_slots(donut_pool))
-        off_keys_input = glass_input(
-            "Slots 1–5: Official DonutSMP Keys (1 per line)",
-            value="\n".join(donut_pool["official_keys"]),
-            hint="Optional • api.donutsmp.net Bearer keys",
-            multiline=True,
-            min_lines=2,
-            max_lines=4,
-        )
-        ds_keys_input = glass_input(
-            "Slots 6–10: DonutStats.org Keys (1 per line)",
-            value="\n".join(donut_pool["donutstats_keys"]),
-            hint="Free dsk_live_... keys from donutstats.org",
-            multiline=True,
-            min_lines=2,
-            max_lines=4,
-        )
-        custom_ep_input = glass_input(
-            "Slots 13–15: Custom JSON APIs (url or url|key)",
-            value="\n".join(donut_pool["custom_endpoints"]),
-            hint="https://your-api.com/stats/{user}",
-            multiline=True,
-            min_lines=2,
-            max_lines=3,
-        )
-        keyless_sw = ft.Switch(
-            label="Slots 11–12: Keyless Web Fallbacks (No Key)",
-            value=donut_pool["use_keyless_fallback"],
-            active_color="#10B981",
-        )
+
 
         key_input = glass_input(
             "Login Key (4–8 Characters)",
@@ -3029,30 +2956,7 @@ def main(page: ft.Page):
             render_active_screen()
             toast("All local secrets wiped cleanly!", "#059669")
 
-        def _save_donut(e):
-            donut_pool["official_keys"] = [ln.strip() for ln in (off_keys_input.value or "").splitlines() if ln.strip()][:5]
-            donut_pool["donutstats_keys"] = [ln.strip() for ln in (ds_keys_input.value or "").splitlines() if ln.strip()][:5]
-            donut_pool["custom_endpoints"] = [ln.strip() for ln in (custom_ep_input.value or "").splitlines() if ln.strip()][:3]
-            donut_pool["use_keyless_fallback"] = bool(keyless_sw.value)
-            _DONUT_SLOT_COOLDOWNS.clear()
-            persist_donut_key()
-            render_active_screen()
-            total_active = len(build_donut_api_slots(donut_pool))
-            toast(f"Saved {total_active} active API slot(s) (encrypted)!", "#059669")
 
-        def _test_donut_pool(e):
-            _save_donut(None)
-            test_user = session["name"] or "DrDonut"
-            toast(f"Testing failover pool with {test_user}...")
-
-            def _w():
-                res = fetch_donut_stats(test_user, donut_pool, force_all=True)
-                if res.get("available"):
-                    toast(f"{test_user}: {res['money_fmt']} via {res['source']}!", "#059669")
-                else:
-                    toast(f"Pool test: {res.get('source', 'Unavailable')}", "#D97706")
-
-            threading.Thread(target=_w, daemon=True).start()
 
         def _set_key(e):
             ok, res = validate_login_key(key_input.value)
@@ -3163,31 +3067,7 @@ def main(page: ft.Page):
                     ),
                     padding=14,
                 ),
-                section_label(f"DONUTSMP MULTI-API POOL ({active_slots_count}/15 ACTIVE)"),
-                glass_card(
-                    ft.Column(
-                        [
-                            ft.Text(
-                                f"Auto-rotates on error/429 • Last working: {_DONUT_LAST_ACTIVE_SLOT['name']}",
-                                size=11,
-                                color=th["text_muted"],
-                            ),
-                            keyless_sw,
-                            off_keys_input,
-                            ds_keys_input,
-                            custom_ep_input,
-                            ft.Row(
-                                [
-                                    ft.ElevatedButton("Save Pool", icon=ICONS.SAVE, bgcolor=th["accent"], color="#FFFFFF", expand=True, on_click=_save_donut),
-                                    ft.ElevatedButton("Test Failover", icon=ICONS.BOLT, bgcolor=th["accent_soft"], color=th["accent"], expand=True, on_click=_test_donut_pool),
-                                ],
-                                spacing=10,
-                            ),
-                        ],
-                        spacing=8,
-                    ),
-                    padding=14,
-                ),
+
                 section_label("LOGIN KEY SECURITY (4–8 CHARS)"),
                 glass_card(
                     ft.Column(
@@ -3697,7 +3577,7 @@ def main(page: ft.Page):
         content=ft.Column(
             [
                 splash_logo,
-                ft.Text("GRIM TOKEN LOGIN", size=21, weight=ft.FontWeight.W_900, color="#4F46E5"),
+                ft.Text("GRIM TOKEN CHECKER", size=21, weight=ft.FontWeight.W_900, color="#4F46E5"),
                 ft.Text(f"v{APP_VERSION} • by {OWNER_NAME}", size=12, color="#64748B"),
                 ft.Container(
                     width=150,
