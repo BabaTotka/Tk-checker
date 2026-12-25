@@ -1,0 +1,14 @@
+# Never commit secrets, keystores, token dumps, or build outputs!
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+*-token.txt
+tokens.txt
+capes.txt
+*.apk
+*.aab
+build/
+__pycache__/
+*.pyc

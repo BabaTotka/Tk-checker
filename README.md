@@ -1,12 +1,10 @@
-# Grim Token Login v6.1.0 (15-Slot Multi-API Auto-Failover)
+# Grim Token Login v6.2.0 (Complete Glass Edition)
 
 Created by **Baba Totka** (`godx_totka` | `1585319699166789654`).
 
-## What's New in v6.1.0
-- **15-Slot DonutSMP Multi-API Auto-Failover Pool:**
-  - **Slots 1–5:** Official DonutSMP API (`api.donutsmp.net/v1/stats/{user}`) — up to 5 rotating keys.
-  - **Slots 6–10:** DonutStats.org REST API (`donutstats.org/api/v1/player/{user}`) — up to 5 rotating free `dsk_live_...` keys.
-  - **Slots 11–12:** Keyless public web fallbacks (`donutstats.org/player/{user}` & `donutstats.ink/player/{user}`) — enabled by default with zero API key needed.
-  - **Slots 13–15:** Custom user JSON API endpoints (`https://.../stats/{user}` or `url|key`).
-- **Smart 60-Second Cooldown Rotation:** Rate-limited (`429`) or failing slots are temporarily skipped so checks stay fast.
-- **In-Place APK Update Ready:** Preserves `com.grimdev`, increments to `versionName = 6.1.0`, `versionCode = 7`.
+## Highlights
+- **Restored Discord CV2 Panel + `[username-token.txt]` & `capes.txt`:** Clean Components V2 container with Minecraft face thumbnail, Hypixel/DonutSMP status & formatted reasons, Capes, Donut Money, and downloadable file attachments.
+- **Restored 10-Slot CV2 Emoji Customizer:** Compact 2-column editor in Settings (Unicode & Discord `<:name:id>` / `<a:name:id>` emojis) with automatic migration from v5.
+- **Secret Exposure Protection:** Automatic redaction guard (`scrub_secrets`) for webhook URLs, tokens, API keys & GitHub PATs in logs/toasts, AES-128 + HMAC-SHA256 encrypted local vault, 4–8 char PBKDF2-SHA256 Login Key, 30s clipboard auto-wipe, Panic Wipe button, and strict `.gitignore`.
+- **15-Slot DonutSMP Multi-API Auto-Failover Pool:** 5 Official API slots, 5 DonutStats.org slots, 2 keyless public fallbacks, and 3 custom JSON endpoints with 60s cooldown skipping.
+- **Complete v6 Architecture Preserved:** Separate Single / Multi / Ban tabs, Saved Results (`All` / `Banned` / `Unbanned`), Dark/Light glass themes, Credits, Key Features, and What's New.

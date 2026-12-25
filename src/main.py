@@ -34,9 +34,9 @@ import flet as ft
 
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Grim Token"
-APP_SUBTITLE = "v6.1 Multi-API"
-APP_VERSION = "6.1.0"
-APP_BUILD_NUMBER = 7
+APP_SUBTITLE = "v6.2 Complete"
+APP_VERSION = "6.2.0"
+APP_BUILD_NUMBER = 8
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
@@ -66,7 +66,35 @@ STORAGE_KEY_VAULT_ENC = "grim_vault_enc_v4"
 STORAGE_KEY_WEBHOOK_ENC = "grim_webhook_enc_v4"
 STORAGE_KEY_DONUT_KEY_ENC = "grim_donut_key_enc_v6"
 STORAGE_KEY_DONUT_POOL_ENC = "grim_donut_pool_enc_v61"
+STORAGE_KEY_EMOJIS = "grim_cv2_emojis_v62"
+LEGACY_STORAGE_KEY_EMOJIS_V5 = "grim_cv2_emojis_v5"
 DONUT_API_COOLDOWN_SEC = 60
+
+DEFAULT_CV2_EMOJIS = {
+    "title": "💀",
+    "hypixel": "⚔️",
+    "donut": "🍩",
+    "unbanned": "🟢",
+    "blocked": "🟠",
+    "banned": "🔴",
+    "warning": "🟡",
+    "capes": "🧥",
+    "money": "💰",
+    "file": "📄",
+}
+
+EMOJI_LABELS = [
+    ("title", "Header Title Emoji"),
+    ("hypixel", "Hypixel Emoji"),
+    ("donut", "DonutSMP Emoji"),
+    ("unbanned", "Unbanned Status Emoji"),
+    ("blocked", "Blocked Status Emoji"),
+    ("banned", "Banned Status Emoji"),
+    ("warning", "Kicked / Error Emoji"),
+    ("capes", "Capes Emoji"),
+    ("money", "Donut Money Emoji"),
+    ("file", "Token File Emoji"),
+]
 
 # 15-Slot DonutSMP Multi-API Pool (auto-rotates & skips failed/rate-limited slots):
 #   Slots  1-5 : Official DonutSMP API keys (api.donutsmp.net/v1/stats/{user})
@@ -97,10 +125,21 @@ DEVELOPER_SUPPORT_DISCLOSURE = (
 # Easy-to-update What's New announcements (just add a dict at the top for future versions)
 WHATS_NEW_UPDATES = [
     {
+        "version": "v6.2.0",
+        "title": "CV2 Panel + [username-token.txt], Emoji Customizer & Secret Guard",
+        "date": "25 Dec 2026",
+        "is_new": True,
+        "description": (
+            "Restored Discord Components V2 (CV2) panel with attached [username-token.txt] and capes.txt, "
+            "restored full 10-slot CV2 Emoji Customizer in Settings, added Saved Vault webhook & copy actions, "
+            "and introduced Secret Exposure Guard with automatic error/log redaction and Panic Wipe."
+        ),
+    },
+    {
         "version": "v6.1.0",
         "title": "15-Slot DonutSMP Multi-API Auto-Switcher",
         "date": "25 Dec 2026",
-        "is_new": True,
+        "is_new": False,
         "description": (
             "Added a 15-slot rotating API failover pool for DonutSMP Money & Shards: "
             "5 Official API key slots, 5 DonutStats.org API key slots, 2 keyless public fallbacks "
@@ -478,7 +517,35 @@ def _http_request(url, headers=None, data=None, method="GET"):
     raise LoginError(f"Network error: {getattr(last_err, 'reason', last_err)}") from None
 
 
-def _build_multipart_payload(payload_dict, file_name=None, file_bytes=None):
+def scrub_secrets(text, extra_secrets=None):
+    """Redact tokens, webhook URLs, API keys, and GitHub PATs from error messages/logs."""
+    out = str(text or "")
+    for sec in extra_secrets or []:
+        s = (sec or "").strip()
+        if len(s) >= 6 and s in out:
+            out = out.replace(s, "[REDACTED]")
+    out = re.sub(r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\S+", "[REDACTED_WEBHOOK]", out, flags=re.I)
+    out = re.sub(r"gh[pousr]_[A-Za-z0-9_]{20,}", "[REDACTED_GH_TOKEN]", out)
+    out = re.sub(r"dsk_(?:live|test)_[A-Za-z0-9_-]{12,}", "[REDACTED_API_KEY]", out)
+    out = re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "[REDACTED_JWT]", out)
+    return out
+
+
+def _with_query_param(url, key, val):
+    parsed = urllib.parse.urlsplit(url)
+    qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    if not any(k == key for k, _ in qs):
+        qs.append((key, val))
+    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(qs), parsed.fragment))
+
+
+def _sanitize_filename(name):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (name or "account").strip())
+    return f"{safe or 'account'}-token.txt"
+
+
+def _build_multipart_files(payload_dict, files_list=None):
+    """Build multipart/form-data body supporting 0, 1, or multiple files (files[0], files[1], ...)."""
     boundary = f"----GrimBoundary{os.urandom(8).hex()}"
     parts = [
         (
@@ -488,171 +555,262 @@ def _build_multipart_payload(payload_dict, file_name=None, file_bytes=None):
             f"{json.dumps(payload_dict, ensure_ascii=False)}\r\n"
         ).encode("utf-8")
     ]
-    if file_name and file_bytes is not None:
+    for idx, (fname, fbytes) in enumerate(files_list or []):
         parts.append(
             f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="files[0]"; filename="{file_name}"\r\n'
+            f'Content-Disposition: form-data; name="files[{idx}]"; filename="{fname}"\r\n'
             f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode("utf-8")
-            + file_bytes
+            + fbytes
             + b"\r\n"
         )
     parts.append(f"--{boundary}--\r\n".encode("utf-8"))
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
-# ===================== SAFE INBUILT WEBHOOK ENGINE (EMBED + CAPES.TXT ONLY) =====================
+# ===================== DISCORD CV2 PANEL WEBHOOK ENGINE ([username-token.txt] + capes.txt) =====================
 _LAST_WEBHOOK_DEDUP = {"sig": "", "ts": 0.0}
 
 
-def send_safe_discord_embed(
+def send_discord_cv2_webhook(
     webhook_url,
     category,
     display_name=None,
     account_id=None,
+    token=None,
     account_status="Authorized",
     hyp_res=None,
     don_res=None,
     capes=None,
     donut_stats=None,
     batch_stats=None,
+    emojis=None,
+    attach_token_file=True,
 ):
-    """Send a safe, non-sensitive Discord Embed report.
-
-    NEVER transmits passwords, raw tokens, access tokens, refresh tokens, cookies,
-    authorization headers, or private keys. Optionally attaches `capes.txt`
-    containing ONLY cape names (one per line).
+    """Send aesthetic Discord Components V2 (CV2) panel with customizable emojis,
+    Minecraft face thumbnail, [username-token.txt], and capes.txt (when capes exist).
     """
     url = (webhook_url or "").strip()
     if not url.startswith("http"):
         return False, "Invalid webhook URL."
 
+    em = dict(DEFAULT_CV2_EMOJIS)
+    if isinstance(emojis, dict):
+        for k, v in emojis.items():
+            if k in em and isinstance(v, str) and v.strip():
+                em[k] = v.strip()
+
     capes_list = capes or []
     capes_txt = build_capes_txt_content(capes_list)
-    cape_names = [line for line in capes_txt.splitlines() if line.strip()]
+    cape_names = [ln for ln in capes_txt.splitlines() if ln.strip()]
 
     hyp_tag = hyp_res[0] if hyp_res else "IDLE"
-    hyp_reason = format_ban_reason(hyp_res[1], hyp_tag) if hyp_res else "Not checked"
+    hyp_raw = hyp_res[1] if hyp_res else "Not checked"
     don_tag = don_res[0] if don_res else "IDLE"
-    don_reason = format_ban_reason(don_res[1], don_tag) if don_res else "Not checked"
+    don_raw = don_res[1] if don_res else "Not checked"
+    hyp_clean = format_ban_reason(hyp_raw, hyp_tag)
+    don_clean = format_ban_reason(don_raw, don_tag)
 
     money_val = donut_stats.get("money_fmt", "Unavailable") if isinstance(donut_stats, dict) else "Unavailable"
     shards_val = donut_stats.get("shards_fmt", "—") if isinstance(donut_stats, dict) else "—"
 
-    # Prevent duplicate rapid sends
-    sig_src = f"{category}|{display_name}|{account_id}|{hyp_tag}|{don_tag}|{money_val}|{batch_stats}"
+    # Deduplicate rapid identical sends (6s window)
+    sig_src = f"{category}|{display_name}|{account_id}|{hyp_tag}|{don_tag}|{money_val}|{bool(token and attach_token_file)}|{batch_stats}"
     sig_hash = hashlib.sha256(sig_src.encode("utf-8")).hexdigest()
     now = time.time()
     if _LAST_WEBHOOK_DEDUP["sig"] == sig_hash and (now - _LAST_WEBHOOK_DEDUP["ts"]) < 6.0:
-        return True, "Duplicate report skipped."
+        return True, "Duplicate webhook skipped."
+
+    def _status_badge(tag):
+        if tag == "UNBANNED":
+            return f"{em['unbanned']} **UNBANNED**"
+        if tag == "BLOCKED":
+            return f"{em['blocked']} **BLOCKED**"
+        if tag == "BANNED":
+            return f"{em['banned']} **BANNED**"
+        if tag == "IDLE":
+            return "**NOT CHECKED**"
+        return f"{em['warning']} **{tag}**"
+
+    accent_color = 0x4F46E5
+    if hyp_tag == "UNBANNED" or don_tag == "UNBANNED":
+        accent_color = 0x10B981
+    elif hyp_tag == "BANNED" and don_tag == "BANNED":
+        accent_color = 0xEF4444
+    elif hyp_tag in ("BLOCKED", "BANNED") or don_tag in ("BLOCKED", "BANNED"):
+        accent_color = 0xF97316
 
     raw_uuid = (account_id or "").replace("-", "")
-    avatar_url = f"https://mc-heads.net/avatar/{raw_uuid}/256" if raw_uuid else None
+    avatar_url = f"https://mc-heads.net/avatar/{raw_uuid}/256" if raw_uuid else "https://mc-heads.net/avatar/Steve/256"
 
-    color = 0x4F46E5
-    if hyp_tag == "UNBANNED" or don_tag == "UNBANNED":
-        color = 0x10B981
-    elif hyp_tag == "BANNED" and don_tag == "BANNED":
-        color = 0xEF4444
-    elif hyp_tag in ("BLOCKED", "BANNED") or don_tag in ("BLOCKED", "BANNED"):
-        color = 0xF97316
+    # Build file attachments list
+    files_to_send = []
+    attachments_meta = []
+    file_components = []
 
-    fields = [
-        {"name": "Category", "value": f"`{category}`", "inline": True},
-        {"name": "Status", "value": f"`{account_status}`", "inline": True},
+    token_fname = None
+    if attach_token_file and token and display_name:
+        token_fname = _sanitize_filename(display_name)
+        token_file_bytes = (
+            f"Username: {display_name}\n"
+            f"UUID: {account_id or '—'}\n"
+            f"Hypixel: [{hyp_tag}] {hyp_raw}\n"
+            f"DonutSMP: [{don_tag}] {don_raw}\n"
+            f"Capes ({len(cape_names)}): {', '.join(cape_names) if cape_names else 'None'}\n"
+            f"Donut Money: {money_val}\n"
+            f"Checked At: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}\n"
+            f"----------------------------------------\n"
+            f"{token}\n"
+        ).encode("utf-8")
+        attachments_meta.append({"id": len(files_to_send), "filename": token_fname})
+        files_to_send.append((token_fname, token_file_bytes))
+        file_components.append({"type": 10, "content": f"{em['file']} `{token_fname}`"})
+        file_components.append({"type": 13, "file": {"url": f"attachment://{token_fname}"}})
+
+    if cape_names:
+        attachments_meta.append({"id": len(files_to_send), "filename": "capes.txt"})
+        files_to_send.append(("capes.txt", capes_txt.encode("utf-8")))
+        file_components.append({"type": 10, "content": f"{em['capes']} `capes.txt` ({len(cape_names)} capes)"})
+        file_components.append({"type": 13, "file": {"url": "attachment://capes.txt"}})
+
+    # Assemble clean, aesthetic CV2 Container children
+    container_children = [
+        {
+            "type": 9,
+            "components": [
+                {
+                    "type": 10,
+                    "content": f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`\n-# {category} • {account_status}",
+                },
+                {
+                    "type": 10,
+                    "content": f"**UUID:** `{account_id}`" if account_id else f"**Mode:** `{category}`",
+                },
+            ],
+            "accessory": {
+                "type": 11,
+                "media": {"url": avatar_url},
+                "description": f"{display_name or 'Grim'} avatar",
+            },
+        }
     ]
 
-    if display_name:
-        fields.append({"name": "Display Name", "value": f"`{display_name}`", "inline": True})
-    if account_id:
-        fields.append({"name": "UUID", "value": f"`{account_id}`", "inline": False})
-
     if hyp_res or don_res:
-        fields.append(
+        container_children.append({"type": 14, "divider": True, "spacing": 1})
+        container_children.append(
             {
-                "name": "Hypixel",
-                "value": f"**{hyp_tag}**\n`{hyp_reason}`",
-                "inline": False,
-            }
-        )
-        fields.append(
-            {
-                "name": "DonutSMP",
-                "value": f"**{don_tag}**\n`{don_reason}`",
-                "inline": False,
-            }
-        )
-
-    # Dedicated Capes Section
-    if cape_names:
-        cape_preview = ", ".join(cape_names[:8]) + ("..." if len(cape_names) > 8 else "")
-        fields.append(
-            {
-                "name": f"Capes ({len(cape_names)})",
-                "value": f"`{cape_preview}`\n*(Attached: `capes.txt`)*",
-                "inline": False,
-            }
-        )
-    elif display_name:
-        fields.append({"name": "Capes (0)", "value": "`None`", "inline": True})
-
-    # Dedicated Donut Money Section
-    if display_name:
-        donut_str = f"`{money_val}`"
-        if shards_val and shards_val not in ("—", "Unavailable"):
-            donut_str += f" • Shards: `{shards_val}`"
-        fields.append({"name": "Donut Money", "value": donut_str, "inline": True})
-
-    # Batch Summary Stats (for Multi Token Check)
-    if isinstance(batch_stats, dict):
-        fields.append(
-            {
-                "name": "Batch Statistics",
-                "value": (
-                    f"Processed: `{batch_stats.get('processed', 0)}` • "
-                    f"Success: `{batch_stats.get('success', 0)}` • "
-                    f"Failed: `{batch_stats.get('failed', 0)}`"
+                "type": 10,
+                "content": (
+                    f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n"
+                    f"> `{hyp_clean}`\n\n"
+                    f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n"
+                    f"> `{don_clean}`"
                 ),
-                "inline": False,
             }
         )
 
-    embed = {
-        "title": f"Grim Token Report • {display_name or category}",
-        "color": color,
-        "fields": fields,
-        "footer": {"text": f"Grim Token v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})"},
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
-    if avatar_url:
-        embed["thumbnail"] = {"url": avatar_url}
+    if display_name:
+        cape_preview = ", ".join(cape_names[:6]) + ("..." if len(cape_names) > 6 else "") if cape_names else "None"
+        money_line = f"`{money_val}`" + (f" • Shards: `{shards_val}`" if shards_val not in ("—", "Unavailable") else "")
+        container_children.append({"type": 14, "divider": True, "spacing": 1})
+        container_children.append(
+            {
+                "type": 10,
+                "content": (
+                    f"{em['capes']} **Capes ({len(cape_names)}):** `{cape_preview}`\n"
+                    f"{em['money']} **Donut Money:** {money_line}"
+                ),
+            }
+        )
 
-    payload = {
+    if isinstance(batch_stats, dict):
+        container_children.append({"type": 14, "divider": True, "spacing": 1})
+        container_children.append(
+            {
+                "type": 10,
+                "content": (
+                    f"**Processed:** `{batch_stats.get('processed', 0)}` • "
+                    f"**Success:** `{batch_stats.get('success', 0)}` • "
+                    f"**Failed:** `{batch_stats.get('failed', 0)}`"
+                ),
+            }
+        )
+
+    if file_components:
+        container_children.append({"type": 14, "divider": True, "spacing": 1})
+        container_children.extend(file_components)
+
+    container_children.append({"type": 14, "divider": True, "spacing": 1})
+    container_children.append(
+        {
+            "type": 10,
+            "content": f"-# Grim Token v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})",
+        }
+    )
+
+    cv2_payload = {
         "username": "Grim Token",
-        "embeds": [embed],
+        "avatar_url": avatar_url,
+        "flags": 32768,  # IS_COMPONENTS_V2 (1 << 15)
+        "components": [
+            {
+                "type": 17,
+                "accent_color": accent_color,
+                "components": container_children,
+            }
+        ],
     }
-    if avatar_url:
-        payload["avatar_url"] = avatar_url
+    if attachments_meta:
+        cv2_payload["attachments"] = attachments_meta
+
+    cv2_url = _with_query_param(url, "with_components", "true")
 
     try:
-        if cape_names:
-            payload["attachments"] = [{"id": 0, "filename": "capes.txt"}]
-            body, ct = _build_multipart_payload(payload, "capes.txt", capes_txt.encode("utf-8"))
-            status, resp_body = _http_request(url, headers={"Content-Type": ct}, data=body, method="POST")
+        if files_to_send:
+            body, ct = _build_multipart_files(cv2_payload, files_to_send)
+            status, resp_body = _http_request(cv2_url, headers={"Content-Type": ct}, data=body, method="POST")
         else:
-            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            status, resp_body = _http_request(
-                url,
-                headers={"Content-Type": "application/json"},
-                data=body,
-                method="POST",
-            )
+            body = json.dumps(cv2_payload, ensure_ascii=False).encode("utf-8")
+            status, resp_body = _http_request(cv2_url, headers={"Content-Type": "application/json"}, data=body, method="POST")
+
         if status in (200, 204):
             _LAST_WEBHOOK_DEDUP["sig"] = sig_hash
             _LAST_WEBHOOK_DEDUP["ts"] = now
-            return True, "Report sent to webhook!"
-        return False, f"Webhook HTTP {status}: {resp_body[:100]}"
+            sent_label = f"CV2 + {token_fname}" if token_fname else "CV2 panel sent!"
+            return True, sent_label
+
+        # Automatic fallback if webhook endpoint rejects CV2 flag
+        fb_lines = [
+            f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`",
+            f"**UUID:** `{account_id}`" if account_id else f"**Category:** `{category}`",
+        ]
+        if hyp_res or don_res:
+            fb_lines.append(f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n> `{hyp_clean}`")
+            fb_lines.append(f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n> `{don_clean}`")
+        if display_name:
+            fb_lines.append(f"{em['capes']} **Capes ({len(cape_names)}):** `{', '.join(cape_names[:6]) or 'None'}`")
+            fb_lines.append(f"{em['money']} **Donut Money:** `{money_val}`")
+        fb_lines.append(f"-# Grim Token v{APP_VERSION} • {OWNER_NAME}")
+
+        fb_payload = {
+            "username": "Grim Token",
+            "avatar_url": avatar_url,
+            "content": "\n".join(fb_lines),
+        }
+        if attachments_meta:
+            fb_payload["attachments"] = attachments_meta
+            fb_body, fb_ct = _build_multipart_files(fb_payload, files_to_send)
+            fb_status, _ = _http_request(url, headers={"Content-Type": fb_ct}, data=fb_body, method="POST")
+        else:
+            fb_body = json.dumps(fb_payload, ensure_ascii=False).encode("utf-8")
+            fb_status, _ = _http_request(url, headers={"Content-Type": "application/json"}, data=fb_body, method="POST")
+
+        if fb_status in (200, 204):
+            _LAST_WEBHOOK_DEDUP["sig"] = sig_hash
+            _LAST_WEBHOOK_DEDUP["ts"] = now
+            return True, f"Sent {token_fname or 'report'} (fallback)!"
+        return False, scrub_secrets(f"Webhook HTTP {status}: {resp_body[:100]}", [url, token])
     except LoginError as err:
-        return False, str(err)
+        return False, scrub_secrets(str(err), [url, token])
 
 
 # ===================== PURE PYTHON RSA =====================
@@ -1290,9 +1448,24 @@ def main(page: ft.Page):
 
     app_settings = {
         "webhook_enabled": bool(raw_settings.get("webhook_enabled", False)),
+        "attach_token_file": bool(raw_settings.get("attach_token_file", True)),
+        "multi_send_each": bool(raw_settings.get("multi_send_each", True)),
         "auto_save_full": bool(raw_settings.get("auto_save_full", True)),
         "auto_clear_clip": bool(raw_settings.get("auto_clear_clip", True)),
+        "secret_guard": bool(raw_settings.get("secret_guard", True)),
     }
+
+    stored_emojis = storage_get(STORAGE_KEY_EMOJIS)
+    if not isinstance(stored_emojis, dict):
+        stored_emojis = storage_get(LEGACY_STORAGE_KEY_EMOJIS_V5, {})
+    cv2_emojis = dict(DEFAULT_CV2_EMOJIS)
+    if isinstance(stored_emojis, dict):
+        for k, v in stored_emojis.items():
+            if k in cv2_emojis and isinstance(v, str) and v.strip():
+                cv2_emojis[k] = v.strip()
+
+    def persist_emojis():
+        storage_set(STORAGE_KEY_EMOJIS, cv2_emojis)
 
     saved_tokens = []
     webhook_cfg = {"url": ""}
@@ -1395,8 +1568,9 @@ def main(page: ft.Page):
 
     # ---------- Toast & Clipboard ----------
     def toast(msg, color="#4F46E5"):
+        safe_msg = scrub_secrets(msg, [webhook_cfg.get("url", ""), session.get("token", "")]) if app_settings.get("secret_guard", True) else str(msg)
         sb = ft.SnackBar(
-            content=ft.Text(msg, color="#FFFFFF", weight=ft.FontWeight.W_600),
+            content=ft.Text(safe_msg, color="#FFFFFF", weight=ft.FontWeight.W_600),
             bgcolor=color,
             duration=2400,
         )
@@ -1679,19 +1853,22 @@ def main(page: ft.Page):
                 toast(f"Authorized as {name}!", "#059669")
 
                 if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    ok, msg = send_safe_discord_embed(
+                    ok, msg = send_discord_cv2_webhook(
                         webhook_cfg["url"],
-                        category="Single Token Check",
+                        category="Full Auto Check" if full_pipeline else "Single Token Check",
                         display_name=name,
                         account_id=uuid_str,
+                        token=tok,
                         account_status="Authorized",
                         hyp_res=session["results"]["Hypixel"] if full_pipeline else None,
                         don_res=session["results"]["DonutSMP"] if full_pipeline else None,
                         capes=capes,
                         donut_stats=session["donut"],
+                        emojis=cv2_emojis,
+                        attach_token_file=app_settings["attach_token_file"],
                     )
                     if ok:
-                        session["single_msg"] += " • Webhook sent."
+                        session["single_msg"] += f" • {msg}"
             except LoginError as err:
                 session["single_ok"] = False
                 session["single_msg"] = str(err)
@@ -1778,6 +1955,19 @@ def main(page: ft.Page):
                         "saved_at": time.strftime("%d %b • %I:%M %p"),
                     }
                     upsert_saved_entry(entry)
+                    if app_settings["webhook_enabled"] and webhook_cfg["url"] and app_settings["multi_send_each"]:
+                        send_discord_cv2_webhook(
+                            webhook_cfg["url"],
+                            category=f"Multi Check ({idx}/{len(tokens)})",
+                            display_name=name,
+                            account_id=uuid_str,
+                            token=tok,
+                            account_status="Authorized",
+                            capes=capes,
+                            donut_stats=donut_info,
+                            emojis=cv2_emojis,
+                            attach_token_file=app_settings["attach_token_file"],
+                        )
                     multi_state["results"].insert(
                         0,
                         {
@@ -1803,7 +1993,7 @@ def main(page: ft.Page):
                     )
 
                 if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    send_safe_discord_embed(
+                    send_discord_cv2_webhook(
                         webhook_cfg["url"],
                         category="Multi Token Check",
                         account_status="Batch Completed",
@@ -1812,6 +2002,8 @@ def main(page: ft.Page):
                             "success": multi_state["success"],
                             "failed": multi_state["failed"],
                         },
+                        emojis=cv2_emojis,
+                        attach_token_file=False,
                     )
             finally:
                 multi_state["active"] = False
@@ -1861,17 +2053,22 @@ def main(page: ft.Page):
                 toast("Ban check completed!", "#059669")
 
                 if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    send_safe_discord_embed(
+                    ok, msg = send_discord_cv2_webhook(
                         webhook_cfg["url"],
                         category="Ban Check",
                         display_name=session["name"],
                         account_id=session["uuid"],
+                        token=session["token"],
                         account_status="Ban Check Complete",
                         hyp_res=session["results"]["Hypixel"],
                         don_res=session["results"]["DonutSMP"],
                         capes=session["capes"],
                         donut_stats=session["donut"],
+                        emojis=cv2_emojis,
+                        attach_token_file=app_settings["attach_token_file"],
                     )
+                    if ok:
+                        toast(msg, "#4F46E5")
             finally:
                 session["ban_busy"] = False
                 render_active_screen()
@@ -2520,6 +2717,32 @@ def main(page: ft.Page):
                         switch_tab(0)
                     return _fn
 
+                def _send_saved_entry_wh(en):
+                    if not webhook_cfg["url"]:
+                        toast("Set your Webhook URL in Settings first.", "#D97706")
+                        switch_tab(4)
+                        return
+                    toast("Sending CV2 panel + token file...")
+
+                    def _w():
+                        ok, msg = send_discord_cv2_webhook(
+                            webhook_cfg["url"],
+                            category="Saved Vault Send",
+                            display_name=en.get("name", "Unknown"),
+                            account_id=en.get("uuid", "—"),
+                            token=en.get("token", ""),
+                            account_status="Saved Account",
+                            hyp_res=(en.get("hypixel_tag", "IDLE"), en.get("hypixel_detail", "Not checked")),
+                            don_res=(en.get("donut_tag", "IDLE"), en.get("donut_detail", "Not checked")),
+                            capes=en.get("capes", []),
+                            donut_stats={"money_fmt": en.get("donut_money", "Unavailable"), "shards_fmt": en.get("donut_shards", "—")},
+                            emojis=cv2_emojis,
+                            attach_token_file=app_settings["attach_token_file"],
+                        )
+                        toast(msg, "#059669" if ok else "#DC2626")
+
+                    threading.Thread(target=_w, daemon=True).start()
+
                 def _make_del(i_idx, u_name):
                     def _fn(e):
                         if 0 <= i_idx < len(saved_tokens):
@@ -2570,6 +2793,18 @@ def main(page: ft.Page):
                                             color=th["accent"],
                                             expand=True,
                                             on_click=_make_load(item),
+                                        ),
+                                        ft.IconButton(
+                                            icon=ICONS.CONTENT_COPY,
+                                            icon_color=th["text_primary"],
+                                            tooltip="Copy Token",
+                                            on_click=lambda _, t_v=item.get("token", ""), u_n=uname: copy_text(t_v, f"Token ({u_n})", sensitive=True),
+                                        ),
+                                        ft.IconButton(
+                                            icon=ICONS.SEND,
+                                            icon_color=th["accent"],
+                                            tooltip="Send CV2 Webhook",
+                                            on_click=lambda _, en=item: _send_saved_entry_wh(en),
                                         ),
                                         ft.IconButton(
                                             icon=ICONS.DOWNLOAD,
@@ -2652,9 +2887,23 @@ def main(page: ft.Page):
             password=True,
             prefix_icon=ICONS.LINK,
         )
-        wh_sw = ft.Switch(label="Enable Safe Webhook Reports", value=app_settings["webhook_enabled"], active_color=th["accent"])
+        wh_sw = ft.Switch(label="Enable CV2 Webhook Auto-Send", value=app_settings["webhook_enabled"], active_color=th["accent"])
+        tok_file_sw = ft.Switch(label="Attach [username-token.txt] File", value=app_settings["attach_token_file"], active_color="#10B981")
+        multi_each_sw = ft.Switch(label="Multi Check: Send Each Valid Hit", value=app_settings["multi_send_each"], active_color="#06B6D4")
         autosave_sw = ft.Switch(label="Auto-Save Verified Accounts", value=app_settings["auto_save_full"], active_color="#10B981")
         clip_sw = ft.Switch(label="Auto-Wipe Clipboard (30s)", value=app_settings["auto_clear_clip"], active_color="#06B6D4")
+        guard_sw = ft.Switch(label="Secret Exposure Redaction Guard", value=app_settings["secret_guard"], active_color="#F59E0B")
+
+        emoji_inputs = {}
+        emoji_grid_rows = []
+        pairs = list(EMOJI_LABELS)
+        for i in range(0, len(pairs), 2):
+            row_ctrls = []
+            for key, lbl in pairs[i:i + 2]:
+                tf = glass_input(lbl, value=cv2_emojis.get(key, DEFAULT_CV2_EMOJIS[key]), hint="Emoji or <:name:id>")
+                emoji_inputs[key] = tf
+                row_ctrls.append(ft.Container(content=tf, expand=True))
+            emoji_grid_rows.append(ft.Row(row_ctrls, spacing=8))
 
         active_slots_count = len(build_donut_api_slots(donut_pool))
         off_keys_input = glass_input(
@@ -2702,32 +2951,83 @@ def main(page: ft.Page):
                 return
             webhook_cfg["url"] = u
             app_settings["webhook_enabled"] = en
+            app_settings["attach_token_file"] = bool(tok_file_sw.value)
+            app_settings["multi_send_each"] = bool(multi_each_sw.value)
             app_settings["auto_save_full"] = bool(autosave_sw.value)
             app_settings["auto_clear_clip"] = bool(clip_sw.value)
+            app_settings["secret_guard"] = bool(guard_sw.value)
             persist_webhook_url()
             persist_settings()
-            toast("Webhook settings saved securely!", "#059669")
+            toast("Webhook & security settings saved (encrypted)!", "#059669")
 
         def _test_wh(e):
             u = (wh_input.value or "").strip()
             if not u.startswith("http"):
                 toast("Enter a valid webhook URL first.", "#D97706")
                 return
-            toast("Sending safe test embed...")
+            # Apply current emoji inputs before testing
+            for k, tf in emoji_inputs.items():
+                val = (tf.value or "").strip()
+                if val:
+                    cv2_emojis[k] = val
+            toast("Sending CV2 panel + test files...")
 
             def _w():
-                ok, msg = send_safe_discord_embed(
+                ok, msg = send_discord_cv2_webhook(
                     u,
-                    category="Webhook Test",
+                    category="CV2 Webhook Test",
                     display_name=session["name"] or "Steve",
                     account_id=session["uuid"] or "8667ba71-b85a-4004-af54-457a9734eed7",
+                    token=session["token"] or "TEST_TOKEN_PREVIEW_FILE",
                     account_status="Connection Verified",
+                    hyp_res=session["results"]["Hypixel"],
+                    don_res=session["results"]["DonutSMP"],
                     capes=session["capes"] or ["Migrator", "Cherry Blossom"],
                     donut_stats=session["donut"],
+                    emojis=cv2_emojis,
+                    attach_token_file=bool(tok_file_sw.value),
                 )
                 toast(msg, "#059669" if ok else "#DC2626")
 
             threading.Thread(target=_w, daemon=True).start()
+
+        def _save_emojis(e):
+            for k, tf in emoji_inputs.items():
+                val = (tf.value or "").strip()
+                cv2_emojis[k] = val if val else DEFAULT_CV2_EMOJIS[k]
+                tf.value = cv2_emojis[k]
+            persist_emojis()
+            page.update()
+            toast("All CV2 emojis saved!", "#059669")
+
+        def _reset_emojis(e):
+            for k, tf in emoji_inputs.items():
+                cv2_emojis[k] = DEFAULT_CV2_EMOJIS[k]
+                tf.value = DEFAULT_CV2_EMOJIS[k]
+            persist_emojis()
+            page.update()
+            toast("CV2 emojis reset to defaults.")
+
+        panic_state = {"armed": False}
+
+        def _panic_wipe(e):
+            if not panic_state["armed"]:
+                panic_state["armed"] = True
+                toast("Tap Panic Wipe again to erase all local tokens, keys & webhook!", "#DC2626")
+                return
+            panic_state["armed"] = False
+            saved_tokens.clear()
+            webhook_cfg["url"] = ""
+            donut_pool["official_keys"].clear()
+            donut_pool["donutstats_keys"].clear()
+            donut_pool["custom_endpoints"].clear()
+            storage_remove(STORAGE_KEY_VAULT_ENC)
+            storage_remove(STORAGE_KEY_WEBHOOK_ENC)
+            storage_remove(STORAGE_KEY_DONUT_POOL_ENC)
+            storage_remove(STORAGE_KEY_DONUT_KEY_ENC)
+            clear_active_session()
+            render_active_screen()
+            toast("All local secrets wiped cleanly!", "#059669")
 
         def _save_donut(e):
             donut_pool["official_keys"] = [ln.strip() for ln in (off_keys_input.value or "").splitlines() if ln.strip()][:5]
@@ -2821,19 +3121,40 @@ def main(page: ft.Page):
                     ),
                     padding=14,
                 ),
-                section_label("WEBHOOK REPORTING"),
+                section_label("CV2 WEBHOOK & TOKEN FILE"),
                 glass_card(
                     ft.Column(
                         [
-                            ft.Text("Safe Discord Embeds (Zero Secrets Sent)", size=12, color=th["text_muted"]),
+                            ft.Text("CV2 Panel • [username-token.txt] + capes.txt", size=11, color=th["text_muted"]),
                             wh_input,
                             wh_sw,
+                            tok_file_sw,
+                            multi_each_sw,
                             autosave_sw,
                             clip_sw,
+                            guard_sw,
                             ft.Row(
                                 [
                                     ft.ElevatedButton("Save", icon=ICONS.SAVE, bgcolor=th["accent"], color="#FFFFFF", expand=True, on_click=_save_wh),
-                                    ft.ElevatedButton("Test", icon=ICONS.SEND, bgcolor=th["accent_soft"], color=th["accent"], expand=True, on_click=_test_wh),
+                                    ft.ElevatedButton("Test CV2", icon=ICONS.SEND, bgcolor=th["accent_soft"], color=th["accent"], expand=True, on_click=_test_wh),
+                                ],
+                                spacing=10,
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                    padding=14,
+                ),
+                section_label("CV2 EMOJI CUSTOMIZER"),
+                glass_card(
+                    ft.Column(
+                        [
+                            ft.Text("Unicode or Discord custom emojis (<:name:id>)", size=11, color=th["text_muted"]),
+                            *emoji_grid_rows,
+                            ft.Row(
+                                [
+                                    ft.ElevatedButton("Save Emojis", icon=ICONS.SAVE, bgcolor=th["accent"], color="#FFFFFF", expand=True, on_click=_save_emojis),
+                                    ft.ElevatedButton("Reset", icon=ICONS.RESTART_ALT, bgcolor=th["surface_subtle"], color=th["text_primary"], expand=True, on_click=_reset_emojis),
                                 ],
                                 spacing=10,
                             ),
@@ -2884,6 +3205,15 @@ def main(page: ft.Page):
                                     ft.ElevatedButton("Disable", icon=ICONS.LOCK_OPEN, bgcolor="#1FEF4444", color="#EF4444", expand=True, on_click=_remove_key),
                                 ],
                                 spacing=10,
+                            ),
+                            ft.Divider(height=1, color=th["divider"]),
+                            ft.ElevatedButton(
+                                "Panic Wipe All Local Secrets",
+                                icon=ICONS.DELETE_FOREVER,
+                                bgcolor="#1FEF4444",
+                                color="#EF4444",
+                                width=float("inf"),
+                                on_click=_panic_wipe,
                             ),
                         ],
                         spacing=8,
