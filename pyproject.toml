@@ -4,7 +4,7 @@ version = "2.0.0"
 description = "Grim Token Login - Native Minecraft Token & Live Ban Checker"
 requires-python = ">=3.9"
 dependencies = [
-  "flet>=0.25.0",
+  "flet==0.28.3",
 ]
 
 [tool.flet]
