@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Grim Token Login v4 - Standalone Native Flet App (Android APK / PC).
+"""Grim Token Login v5 - Standalone Native Flet App (Android APK / PC).
 
 Features:
   - 100% On-Device Mojang profile check & live Java Edition ban handshakes
-  - Full Auto Check button (Login -> Hypixel & DonutSMP Ban Check -> Auto-Save -> CV2 Webhook)
-  - Batch Multi-Token Queue Checker (paste multiple tokens, one per line)
-  - Discord Components V2 (CV2) Panel Webhook with attached [username-token.txt] file & face thumbnail
-  - Full CV2 Emoji Customizer in Settings (supports Unicode & Discord custom/animated emojis)
-  - Encrypted Local Vault (AES-128 + PBKDF2-HMAC-SHA256 Master PIN Lock + Auto-Clear Clipboard)
-  - Saved Vault with search, status filters (All / Unbanned / Banned), export, load, copy, webhook send
+  - Accurate BLOCKED / BANNED / UNBANNED / KICKED classification + clean reason parser
+  - One-Tap Full Check (Login -> Hypixel & DonutSMP Ban Check -> Auto-Save -> CV2 Webhook)
+  - Dedicated Bulk Checker with .txt File Picker (one token per line), live counters, stop control & webhook filter
+  - Clean, Minimal Discord Components V2 (CV2) Panel with attached [username-token.txt] & face thumbnail
+  - Main-Only CV2 Emoji Customizer in Settings (Unicode & Discord custom/animated emojis)
+  - AES-128 + HMAC-SHA256 Encrypted Local Vault + Optional PBKDF2-SHA256 Master PIN + 30s Clipboard Auto-Wipe
   - SafeArea top spacing so header never overlaps Android status bar / clock / network icons
   - Detailed Info & Credits section (Owner: Baba Totka)
 """
@@ -33,8 +33,8 @@ import flet as ft
 
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Grim Token"
-APP_SUBTITLE = "Live Checker v4"
-APP_VERSION = "4.0.0"
+APP_SUBTITLE = "Live Checker v5"
+APP_VERSION = "5.0.0"
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
@@ -60,39 +60,34 @@ RETRY_DELAY_SECONDS = 2.5
 # Storage Keys
 STORAGE_KEY_VAULT_ENC = "grim_vault_enc_v4"
 STORAGE_KEY_WEBHOOK_ENC = "grim_webhook_enc_v4"
-STORAGE_KEY_SETTINGS = "grim_settings_v4"
-STORAGE_KEY_EMOJIS = "grim_cv2_emojis_v4"
+STORAGE_KEY_SETTINGS = "grim_settings_v5"
+STORAGE_KEY_EMOJIS = "grim_cv2_emojis_v5"
 STORAGE_KEY_PIN_HASH = "grim_pin_hash_v4"
 STORAGE_KEY_PIN_SALT = "grim_pin_salt_v4"
 STORAGE_KEY_DEVICE_SALT = "grim_device_salt_v4"
 LEGACY_STORAGE_KEY_TOKENS = "grim_saved_tokens_v3"
 
+# Minimal, main-item-only CV2 emojis (no spam on UUID/Username/Footer)
 DEFAULT_CV2_EMOJIS = {
     "title": "💀",
-    "user": "👤",
-    "uuid": "🆔",
     "hypixel": "⚔️",
     "donut": "🍩",
     "unbanned": "🟢",
+    "blocked": "🟠",
     "banned": "🔴",
-    "idle": "⚪",
     "warning": "🟡",
     "file": "📄",
-    "footer": "⚡",
 }
 
 EMOJI_LABELS = [
-    ("title", "Panel Header Emoji"),
-    ("user", "Username Emoji"),
-    ("uuid", "UUID Emoji"),
-    ("hypixel", "Hypixel Server Emoji"),
-    ("donut", "DonutSMP Server Emoji"),
+    ("title", "Header Title Emoji"),
+    ("hypixel", "Hypixel Emoji"),
+    ("donut", "DonutSMP Emoji"),
     ("unbanned", "Unbanned Status Emoji"),
+    ("blocked", "Blocked Status Emoji"),
     ("banned", "Banned Status Emoji"),
-    ("idle", "Not Checked / Idle Emoji"),
     ("warning", "Kicked / Error Emoji"),
     ("file", "Token File Emoji"),
-    ("footer", "Footer / Credit Emoji"),
 ]
 # =========================================================
 
@@ -228,6 +223,58 @@ def decrypt_secret_json(blob, key32, default=None):
         return default
 
 
+# ===================== CLEAN REASON FORMATTER =====================
+def format_ban_reason(raw_reason, tag=""):
+    """Format raw Minecraft kick/ban/block messages into a short, clean, aesthetic summary."""
+    text = " ".join((raw_reason or "").split()).strip()
+    if not text:
+        return "No reason provided."
+
+    if tag == "UNBANNED":
+        return text
+
+    # Extract useful structured tags before stripping boilerplate
+    block_id = re.search(r"Block\s*ID\s*:\s*(#[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)", text, re.I)
+    ban_id = re.search(r"Ban\s*ID\s*:\s*(#[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)", text, re.I)
+    date_m = re.search(r"Date\s*:\s*([0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4})", text, re.I)
+    duration_m = re.search(r"(?:for|remaining|expires in)\s+([0-9]+\s*(?:d|day|days|h|hr|hour|hours|m|min|minute|minutes)(?:\s+[0-9]+\s*(?:h|hr|m|min|s|sec))*)", text, re.I)
+
+    # Remove URLs and noisy appeal/sharing boilerplate
+    cleaned = re.sub(r"https?://\S+", "", text)
+    cleaned = re.sub(r"Find out more\s*:?", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"You may be able to appeal.*$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Appeal at.*$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Sharing your.*$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"If you believe.*$", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Block\s*ID\s*:\s*#?[A-Za-z0-9_-]+", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Ban\s*ID\s*:\s*#?[A-Za-z0-9_-]+", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Date\s*:\s*[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4}", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Your account has been blocked\.?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"Reason\s*:\s*", "", cleaned, flags=re.I)
+    cleaned = " ".join(cleaned.split()).strip(" .•|-:")
+
+    if not cleaned:
+        cleaned = "Account blocked" if tag == "BLOCKED" else "Account banned"
+
+    # Trim cleanly on word boundary if still long
+    if len(cleaned) > 88:
+        cleaned = cleaned[:88].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
+
+    extras = []
+    if duration_m and duration_m.group(1).lower() not in cleaned.lower():
+        extras.append(f"Time: {duration_m.group(1).strip()}")
+    if date_m:
+        extras.append(f"Date: {date_m.group(1)}")
+    if block_id:
+        extras.append(f"ID: {block_id.group(1)}")
+    elif ban_id:
+        extras.append(f"ID: {ban_id.group(1)}")
+
+    if extras:
+        return f"{cleaned} • {' • '.join(extras)}"
+    return cleaned
+
+
 # ===================== SSL & HTTP HELPERS =====================
 def _build_ssl_context():
     ctx = ssl.create_default_context()
@@ -240,7 +287,7 @@ SSL_CONTEXT = _build_ssl_context()
 
 def _http_request(url, headers=None, data=None, method="GET"):
     req_headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 14) GrimTokenApp/4.0",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) GrimTokenApp/5.0",
         "Connection": "close",
     }
     if headers:
@@ -301,7 +348,7 @@ def _sanitize_filename(name):
 
 
 def send_discord_cv2_webhook(webhook_url, name, uuid_str, token, hyp_res, don_res, emojis=None, trigger="Full Check"):
-    """Send Discord Components V2 (CV2) panel with attached [username-token.txt] file & face thumbnail."""
+    """Send a clean, short, aesthetic Discord Components V2 (CV2) panel + [username-token.txt] file."""
     url = (webhook_url or "").strip()
     if not url.startswith("http"):
         return False, "Invalid webhook URL."
@@ -316,24 +363,30 @@ def send_discord_cv2_webhook(webhook_url, name, uuid_str, token, hyp_res, don_re
     avatar_url = f"https://mc-heads.net/avatar/{raw_uuid}/256" if raw_uuid else "https://mc-heads.net/avatar/Steve/256"
 
     hyp_tag = hyp_res[0] if hyp_res else "IDLE"
-    hyp_detail = (hyp_res[1] if hyp_res else "Not checked")[:180]
+    hyp_raw = hyp_res[1] if hyp_res else "Not checked"
     don_tag = don_res[0] if don_res else "IDLE"
-    don_detail = (don_res[1] if don_res else "Not checked")[:180]
+    don_raw = don_res[1] if don_res else "Not checked"
 
-    def _status_line(tag):
+    hyp_clean = format_ban_reason(hyp_raw, hyp_tag)
+    don_clean = format_ban_reason(don_raw, don_tag)
+
+    def _status_badge(tag):
         if tag == "UNBANNED":
             return f"{em['unbanned']} **UNBANNED**"
+        if tag == "BLOCKED":
+            return f"{em['blocked']} **BLOCKED**"
         if tag == "BANNED":
             return f"{em['banned']} **BANNED**"
         if tag == "IDLE":
-            return f"{em['idle']} **NOT CHECKED**"
+            return "**NOT CHECKED**"
         return f"{em['warning']} **{tag}**"
 
-    accent_color = 0x10B981
+    # Dynamic accent color
+    accent_color = 0x10B981  # emerald
     if hyp_tag == "BANNED" and don_tag == "BANNED":
         accent_color = 0xEF4444
-    elif hyp_tag == "BANNED" or don_tag == "BANNED":
-        accent_color = 0xF59E0B
+    elif hyp_tag in ("BLOCKED", "BANNED") or don_tag in ("BLOCKED", "BANNED"):
+        accent_color = 0xF97316
     elif hyp_tag == "IDLE" and don_tag == "IDLE":
         accent_color = 0x4F46E5
 
@@ -341,73 +394,73 @@ def send_discord_cv2_webhook(webhook_url, name, uuid_str, token, hyp_res, don_re
     file_content = (
         f"Username: {name}\n"
         f"UUID: {uuid_str}\n"
-        f"Hypixel: {hyp_tag} - {hyp_detail}\n"
-        f"DonutSMP: {don_tag} - {don_detail}\n"
+        f"Hypixel: [{hyp_tag}] {hyp_raw}\n"
+        f"DonutSMP: [{don_tag}] {don_raw}\n"
         f"Checked At: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}\n"
         f"----------------------------------------\n"
         f"{token}\n"
     ).encode("utf-8")
 
-    # Discord Components V2 Container (flag 1 << 15 = 32768)
+    # Clean, short, aesthetic CV2 layout (emojis only on key items)
     header_section = {
-        "type": 9,  # Section
+        "type": 9,
         "components": [
             {
-                "type": 10,  # Text Display
-                "content": f"## {em['title']} Grim Token Hit • `{name}`\n-# Trigger: **{trigger}**",
+                "type": 10,
+                "content": f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{name}`\n-# {trigger}",
             },
             {
                 "type": 10,
-                "content": f"{em['user']} **Username:** `{name}`\n{em['uuid']} **UUID:** `{uuid_str}`",
+                "content": f"**UUID:** `{uuid_str}`",
             },
         ],
         "accessory": {
-            "type": 11,  # Thumbnail (Profile Face)
+            "type": 11,
             "media": {"url": avatar_url},
-            "description": f"{name} Minecraft Face",
+            "description": f"{name} avatar",
         },
     }
 
     ban_block = {
         "type": 10,
         "content": (
-            f"{em['hypixel']} **Hypixel:** {_status_line(hyp_tag)}\n"
-            f"> `{hyp_detail}`\n\n"
-            f"{em['donut']} **DonutSMP:** {_status_line(don_tag)}\n"
-            f"> `{don_detail}`"
+            f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n"
+            f"> `{hyp_clean}`\n\n"
+            f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n"
+            f"> `{don_clean}`"
         ),
     }
 
-    token_file_header = {
+    file_label = {
         "type": 10,
-        "content": f"{em['file']} **Token File Attached:** `{file_name}`",
+        "content": f"{em['file']} `{file_name}`",
     }
 
     token_file_component = {
-        "type": 13,  # File Component
+        "type": 13,
         "file": {"url": f"attachment://{file_name}"},
     }
 
     footer_block = {
         "type": 10,
-        "content": f"-# {em['footer']} Grim Token Login v{APP_VERSION} • Owner: {OWNER_NAME} ({OWNER_DISCORD_USER})",
+        "content": f"-# Grim Token v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})",
     }
 
     cv2_payload = {
-        "username": "Grim Token Logger",
+        "username": "Grim Token",
         "avatar_url": avatar_url,
-        "flags": 32768,  # IS_COMPONENTS_V2 (1 << 15)
+        "flags": 32768,  # IS_COMPONENTS_V2
         "attachments": [{"id": 0, "filename": file_name}],
         "components": [
             {
-                "type": 17,  # Container (CV2 Panel)
+                "type": 17,
                 "accent_color": accent_color,
                 "components": [
                     header_section,
                     {"type": 14, "divider": True, "spacing": 1},
                     ban_block,
                     {"type": 14, "divider": True, "spacing": 1},
-                    token_file_header,
+                    file_label,
                     token_file_component,
                     {"type": 14, "divider": True, "spacing": 1},
                     footer_block,
@@ -427,32 +480,33 @@ def send_discord_cv2_webhook(webhook_url, name, uuid_str, token, hyp_res, don_re
             method="POST",
         )
         if status in (200, 204):
-            return True, f"Sent CV2 panel + {file_name}!"
+            return True, f"Sent CV2 + {file_name}!"
 
-        # Fallback if Discord server rejects CV2 on a non-app webhook: send formatted message + token file
+        # Fallback for webhooks that reject CV2 flag
         fallback_payload = {
-            "username": "Grim Token Logger",
+            "username": "Grim Token",
             "avatar_url": avatar_url,
             "content": (
-                f"## {em['title']} Grim Token Hit • `{name}`\n"
-                f"{em['user']} **Username:** `{name}`\n"
-                f"{em['uuid']} **UUID:** `{uuid_str}`\n"
-                f"{em['hypixel']} **Hypixel:** {_status_line(hyp_tag)} — `{hyp_detail}`\n"
-                f"{em['donut']} **DonutSMP:** {_status_line(don_tag)} — `{don_detail}`\n"
-                f"{em['file']} **Token File:** `{file_name}`\n"
-                f"-# {em['footer']} Grim Token Login v{APP_VERSION} • {OWNER_NAME}"
+                f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{name}`\n"
+                f"**UUID:** `{uuid_str}`\n\n"
+                f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n"
+                f"> `{hyp_clean}`\n"
+                f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n"
+                f"> `{don_clean}`\n\n"
+                f"{em['file']} `{file_name}`\n"
+                f"-# Grim Token v{APP_VERSION} • {OWNER_NAME}"
             ),
             "attachments": [{"id": 0, "filename": file_name}],
         }
         fb_body, fb_ct = _build_multipart_payload(fallback_payload, file_name, file_content)
-        fb_status, fb_resp = _http_request(
+        fb_status, _ = _http_request(
             url,
             headers={"Content-Type": fb_ct},
             data=fb_body,
             method="POST",
         )
         if fb_status in (200, 204):
-            return True, f"Sent token file ({file_name}) via fallback!"
+            return True, f"Sent {file_name} (fallback)!"
         return False, f"Webhook HTTP {status}: {resp_body[:120]}"
     except LoginError as err:
         return False, str(err)
@@ -681,6 +735,21 @@ def ping_server_info(host, port):
             pass
 
 
+def classify_disconnect(reason):
+    low = (reason or "").lower()
+    if any(w in low for w in ("blocked", "security-block", "security alert", "suspicious activity", "compromised", "block id")):
+        return "BLOCKED"
+    if any(w in low for w in ("ban", "permanently", "temporarily", "suspended", "blacklist", "watchdog")):
+        return "BANNED"
+    if any(w in low for w in ("version", "outdated", "cannot be used", "unsupported", "recommend using")):
+        return "VERSION"
+    if any(w in low for w in ("already online", "already connected", "already logged")):
+        return "ONLINE"
+    if any(w in low for w in ("throttle", "too fast", "wait before", "try again")):
+        return "THROTTLE"
+    return "KICKED"
+
+
 def _attempt_login(host, port, name, uuid_str, token, proto):
     raw_uuid = uuid_str.replace("-", "")
     uuid_bytes = bytes.fromhex(raw_uuid)
@@ -703,16 +772,7 @@ def _attempt_login(host, port, name, uuid_str, token, proto):
             if pkt_id == 0x00:
                 reason_json, _ = unpack_string_buf(data, 0)
                 reason = parse_chat_json(reason_json)
-                low = reason.lower()
-                if any(w in low for w in ("ban", "permanently", "temporarily", "suspended", "blacklist", "watchdog", "compromised", "security alert")):
-                    return "BANNED", reason
-                if any(w in low for w in ("version", "outdated", "cannot be used", "unsupported", "recommend using")):
-                    return "VERSION", reason
-                if any(w in low for w in ("already online", "already connected", "already logged")):
-                    return "ONLINE", reason
-                if any(w in low for w in ("throttle", "too fast", "wait before", "try again")):
-                    return "THROTTLE", reason
-                return "KICKED", reason
+                return classify_disconnect(reason), reason
             elif pkt_id == 0x01:
                 pos = 0
                 server_id, pos = unpack_string_buf(data, pos)
@@ -766,7 +826,7 @@ def smart_check_server(label, host, port, name, uuid_str, token, on_progress=Non
                 on_progress(f"Checking {label} (proto {proto}, {meta})...")
             tag, detail = _attempt_login(host, port, name, uuid_str, token, proto)
             last_tag, last_detail = tag, detail
-            if tag in ("BANNED", "UNBANNED"):
+            if tag in ("BANNED", "BLOCKED", "UNBANNED"):
                 return tag, detail, proto, meta
             if tag == "VERSION":
                 break
@@ -786,6 +846,20 @@ def smart_check_server(label, host, port, name, uuid_str, token, on_progress=Non
                 return "KICKED", detail, proto, meta
             return tag, detail, proto, meta
     return last_tag, last_detail, protocols[-1], meta
+
+
+def parse_tokens_from_text(raw_text):
+    """Extract unique tokens from multi-line text (one token per line, ignores comments/blank lines)."""
+    seen = set()
+    out = []
+    for line in (raw_text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
 
 
 # ===================== BRIGHT ANIMATED FLET UI =====================
@@ -840,6 +914,7 @@ def main(page: ft.Page):
         "webhook_enabled": bool(settings.get("webhook_enabled", False)),
         "auto_save_full": bool(settings.get("auto_save_full", True)),
         "auto_clear_clip": bool(settings.get("auto_clear_clip", True)),
+        "bulk_only_unbanned_wh": bool(settings.get("bulk_only_unbanned_wh", False)),
     }
 
     stored_emojis = storage_get(STORAGE_KEY_EMOJIS, {})
@@ -859,7 +934,6 @@ def main(page: ft.Page):
             dec = decrypt_secret_json(enc_vault, sec_state["vault_key"], default=[])
             saved_tokens = dec if isinstance(dec, list) else []
         else:
-            # Migrate legacy v3 plain tokens if present
             legacy = storage_get(LEGACY_STORAGE_KEY_TOKENS, [])
             if isinstance(legacy, list) and legacy:
                 saved_tokens = legacy
@@ -1104,6 +1178,7 @@ def main(page: ft.Page):
     def tag_colors(tag):
         palette = {
             "UNBANNED": ("#D1FAE5", "#047857", "#10B981"),
+            "BLOCKED": ("#FFEDD5", "#C2410C", "#F97316"),
             "BANNED": ("#FEE2E2", "#B91C1C", "#EF4444"),
             "CHECKING": ("#E0F2FE", "#0284C7", "#38BDF8"),
             "KICKED": ("#FEF3C7", "#B45309", "#F59E0B"),
@@ -1234,71 +1309,199 @@ def main(page: ft.Page):
         shadow=ft.BoxShadow(blur_radius=16, color="#334F46E5", offset=ft.Offset(0, 6)),
     )
 
-    # ---------- Batch Multi-Token Checker ----------
-    batch_field = ft.TextField(
-        label="Batch Tokens (One token per line)",
-        hint_text="Paste multiple access tokens, one per line...",
+    # ---------- Bulk Checker Section (File Picker + Queue + Live Feed) ----------
+    bulk_field = ft.TextField(
+        label="Bulk Tokens (One token per line)",
+        hint_text="Import a .txt file or paste tokens here (one per line)...",
         multiline=True,
-        min_lines=3,
-        max_lines=6,
+        min_lines=4,
+        max_lines=7,
         border_radius=14,
         filled=True,
         fill_color="#F8FAFC",
         border_color="#CBD5E1",
         focused_border_color="#4F46E5",
     )
-    batch_status_txt = ft.Text("Idle • Paste tokens above and tap Start Batch Check.", size=12, color="#64748B")
-    batch_bar = ft.ProgressBar(color="#10B981", bgcolor="#D1FAE5", visible=False, border_radius=8)
-    batch_running = {"active": False}
+    bulk_file_info = ft.Text("No file loaded • Supports any .txt file (1 token per line)", size=11, color="#64748B")
+    bulk_status_txt = ft.Text("Idle • Ready for bulk scan.", size=12, weight=ft.FontWeight.W_600, color="#0F172A")
+    bulk_bar = ft.ProgressBar(value=0, color="#10B981", bgcolor="#D1FAE5", visible=False, border_radius=8)
 
-    def run_batch_check(e=None):
-        if batch_running["active"]:
-            toast("Batch check is already running.", "#B45309")
+    stat_total = ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color="#0F172A")
+    stat_valid = ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color="#047857")
+    stat_unbanned = ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color="#0284C7")
+    stat_invalid = ft.Text("0", size=16, weight=ft.FontWeight.BOLD, color="#DC2626")
+
+    bulk_feed_col = ft.Column(spacing=8)
+    bulk_state = {"active": False, "stop": False, "last_valid": []}
+
+    def on_bulk_file_picked(e: ft.FilePickerResultEvent):
+        if not e.files:
             return
-        lines = [ln.strip() for ln in (batch_field.value or "").splitlines() if ln.strip()]
-        if not lines:
-            toast("Paste at least one token in the batch box.", "#B45309")
+        fobj = e.files[0]
+        fpath = getattr(fobj, "path", None)
+        if not fpath:
+            toast("Could not read file path on this device.", "#B91C1C")
             return
-        batch_running["active"] = True
-        batch_bar.visible = True
-        batch_status_txt.value = f"Starting batch check for {len(lines)} token(s)..."
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                content = fh.read()
+            tokens = parse_tokens_from_text(content)
+            bulk_field.value = "\n".join(tokens)
+            bulk_file_info.value = f"Loaded: {fobj.name} ({len(tokens)} unique tokens)"
+            stat_total.value = str(len(tokens))
+            page.update()
+            toast(f"Imported {len(tokens)} tokens from {fobj.name}!", "#047857")
+        except Exception as err:
+            toast(f"File read error: {err}", "#B91C1C")
+
+    bulk_file_picker = ft.FilePicker(on_result=on_bulk_file_picked)
+    page.overlay.append(bulk_file_picker)
+
+    def pick_bulk_txt(e=None):
+        try:
+            bulk_file_picker.pick_files(
+                dialog_title="Select Tokens .txt File",
+                allow_multiple=False,
+                allowed_extensions=["txt"],
+            )
+        except Exception as err:
+            toast(f"File picker error: {err}", "#B91C1C")
+
+    def stop_bulk_check(e=None):
+        if bulk_state["active"]:
+            bulk_state["stop"] = True
+            bulk_status_txt.value = "Stopping after current account..."
+            page.update()
+
+    def copy_bulk_results(e=None):
+        if not bulk_state["last_valid"]:
+            toast("No bulk results to copy yet.", "#B45309")
+            return
+        lines = [
+            f"{r['name']} | {r['uuid']} | Hypixel: {r['hyp']} | DonutSMP: {r['don']}"
+            for r in bulk_state["last_valid"]
+        ]
+        copy_text("\n".join(lines), f"Bulk summary ({len(lines)} valid)")
+
+    def run_bulk_check(e=None):
+        if bulk_state["active"]:
+            toast("Bulk check is already running.", "#B45309")
+            return
+        tokens = parse_tokens_from_text(bulk_field.value)
+        if not tokens:
+            toast("Import a .txt file or paste tokens first.", "#B45309")
+            return
+
+        bulk_state["active"] = True
+        bulk_state["stop"] = False
+        bulk_state["last_valid"] = []
+        bulk_feed_col.controls.clear()
+        bulk_bar.visible = True
+        bulk_bar.value = 0
+        stat_total.value = str(len(tokens))
+        stat_valid.value = "0"
+        stat_unbanned.value = "0"
+        stat_invalid.value = "0"
+        bulk_status_txt.value = f"Scanning 0 / {len(tokens)}..."
         page.update()
 
         def _worker():
-            ok_count = 0
-            fail_count = 0
+            v_cnt = 0
+            u_cnt = 0
+            inv_cnt = 0
             try:
-                for idx, tok in enumerate(lines, 1):
-                    batch_status_txt.value = f"[{idx}/{len(lines)}] Verifying with Mojang..."
+                for idx, tok in enumerate(tokens, 1):
+                    if bulk_state["stop"]:
+                        bulk_status_txt.value = f"Stopped at {idx - 1}/{len(tokens)}."
+                        break
+
+                    bulk_status_txt.value = f"[{idx}/{len(tokens)}] Verifying Mojang profile..."
+                    bulk_bar.value = (idx - 1) / max(len(tokens), 1)
                     page.update()
+
                     try:
                         name, uuid_str = fetch_profile(tok)
                     except LoginError:
-                        fail_count += 1
+                        inv_cnt += 1
+                        stat_invalid.value = str(inv_cnt)
+                        page.update()
                         continue
 
-                    ok_count += 1
+                    v_cnt += 1
+                    stat_valid.value = str(v_cnt)
                     res_map = {}
                     for label, host, port in DEFAULT_SERVERS:
-                        batch_status_txt.value = f"[{idx}/{len(lines)}] {name}: checking {label}..."
+                        bulk_status_txt.value = f"[{idx}/{len(tokens)}] {name}: checking {label}..."
                         page.update()
                         tag, detail, proto, ping = smart_check_server(label, host, port, name, uuid_str, tok)
                         res_map[label] = (tag, detail, proto, ping)
+
+                    ht = res_map["Hypixel"][0]
+                    dt = res_map["DonutSMP"][0]
+                    if ht == "UNBANNED" or dt == "UNBANNED":
+                        u_cnt += 1
+                        stat_unbanned.value = str(u_cnt)
 
                     entry = {
                         "name": name,
                         "uuid": uuid_str,
                         "token": tok,
-                        "hypixel_tag": res_map["Hypixel"][0],
+                        "hypixel_tag": ht,
                         "hypixel_detail": res_map["Hypixel"][1],
-                        "donut_tag": res_map["DonutSMP"][0],
+                        "donut_tag": dt,
                         "donut_detail": res_map["DonutSMP"][1],
                         "saved_at": time.strftime("%d %b • %I:%M %p"),
                     }
                     upsert_saved_entry(entry)
+                    bulk_state["last_valid"].append({"name": name, "uuid": uuid_str, "hyp": ht, "don": dt})
 
-                    if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                        batch_status_txt.value = f"[{idx}/{len(lines)}] {name}: sending CV2 webhook..."
+                    # Live feed item
+                    h_bg, h_fg, _ = tag_colors(ht)
+                    d_bg, d_fg, _ = tag_colors(dt)
+                    bulk_feed_col.controls.insert(
+                        0,
+                        ft.Container(
+                            bgcolor="#FFFFFF",
+                            border_radius=14,
+                            padding=10,
+                            border=ft.border.all(1, "#E2E8F0"),
+                            content=ft.Row(
+                                [
+                                    ft.Column(
+                                        [
+                                            ft.Text(name, size=13, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                                            ft.Text(uuid_str[:18] + "...", size=10, color="#64748B"),
+                                        ],
+                                        spacing=1,
+                                        expand=True,
+                                    ),
+                                    ft.Container(
+                                        bgcolor=h_bg,
+                                        border_radius=8,
+                                        padding=ft.padding.symmetric(horizontal=7, vertical=4),
+                                        content=ft.Text(f"H: {ht}", size=10, weight=ft.FontWeight.BOLD, color=h_fg),
+                                    ),
+                                    ft.Container(
+                                        bgcolor=d_bg,
+                                        border_radius=8,
+                                        padding=ft.padding.symmetric(horizontal=7, vertical=4),
+                                        content=ft.Text(f"D: {dt}", size=10, weight=ft.FontWeight.BOLD, color=d_fg),
+                                    ),
+                                ],
+                                spacing=6,
+                            ),
+                        ),
+                    )
+                    if len(bulk_feed_col.controls) > 30:
+                        bulk_feed_col.controls.pop()
+
+                    # Webhook send check
+                    should_send = app_settings["webhook_enabled"] and bool(webhook_cfg["url"])
+                    if should_send and app_settings["bulk_only_unbanned_wh"]:
+                        should_send = (ht == "UNBANNED" or dt == "UNBANNED")
+
+                    if should_send:
+                        bulk_status_txt.value = f"[{idx}/{len(tokens)}] {name}: sending CV2..."
                         page.update()
                         send_discord_cv2_webhook(
                             webhook_cfg["url"],
@@ -1308,14 +1511,18 @@ def main(page: ft.Page):
                             res_map["Hypixel"],
                             res_map["DonutSMP"],
                             emojis=cv2_emojis,
-                            trigger=f"Batch Check ({idx}/{len(lines)})",
+                            trigger=f"Bulk Check ({idx}/{len(tokens)})",
                         )
 
-                batch_status_txt.value = f"Finished: {ok_count} valid, {fail_count} invalid."
-                toast(f"Batch complete! {ok_count} working, {fail_count} failed.", "#047857")
+                    bulk_bar.value = idx / max(len(tokens), 1)
+                    page.update()
+
+                if not bulk_state["stop"]:
+                    bulk_status_txt.value = f"Done! {v_cnt} valid ({u_cnt} unbanned), {inv_cnt} invalid."
+                    toast(f"Bulk scan done: {v_cnt} valid, {inv_cnt} invalid.", "#047857")
             finally:
-                batch_running["active"] = False
-                batch_bar.visible = False
+                bulk_state["active"] = False
+                bulk_state["stop"] = False
                 render_saved_list()
                 page.update()
 
@@ -1347,11 +1554,10 @@ def main(page: ft.Page):
         if not saved_tokens:
             toast("No saved accounts to export.", "#B45309")
             return
-        lines = []
-        for it in saved_tokens:
-            lines.append(
-                f"{it.get('name')} | {it.get('uuid')} | Hypixel: {it.get('hypixel_tag')} | DonutSMP: {it.get('donut_tag')}"
-            )
+        lines = [
+            f"{it.get('name')} | {it.get('uuid')} | Hypixel: {it.get('hypixel_tag')} | DonutSMP: {it.get('donut_tag')}"
+            for it in saved_tokens
+        ]
         copy_text("\n".join(lines), f"Vault summary ({len(lines)} accounts)")
 
     def render_saved_list():
@@ -1369,6 +1575,8 @@ def main(page: ft.Page):
                 continue
             if st == "UNBANNED" and not (ht == "UNBANNED" or dt == "UNBANNED"):
                 continue
+            if st == "BLOCKED" and not (ht == "BLOCKED" or dt == "BLOCKED"):
+                continue
             if st == "BANNED" and not (ht == "BANNED" or dt == "BANNED"):
                 continue
             filtered.append((idx, item))
@@ -1383,7 +1591,7 @@ def main(page: ft.Page):
                             ft.Icon(ICONS.BOOKMARK_BORDER, size=38, color="#94A3B8"),
                             ft.Text("No Matching Saved Accounts", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
                             ft.Text(
-                                "Use Full Check or Save Token on Home to store accounts in your AES-encrypted local vault.",
+                                "Use Full Check, Bulk Check, or Save Token to store accounts in your AES-encrypted vault.",
                                 size=12,
                                 color="#64748B",
                                 text_align=ft.TextAlign.CENTER,
@@ -1445,7 +1653,7 @@ def main(page: ft.Page):
                             (entry.get("hypixel_tag", "IDLE"), entry.get("hypixel_detail", "")),
                             (entry.get("donut_tag", "IDLE"), entry.get("donut_detail", "")),
                             emojis=cv2_emojis,
-                            trigger="Manual Send (Saved Vault)",
+                            trigger="Manual Send",
                         )
                         toast(msg, "#047857" if ok else "#B91C1C")
 
@@ -1562,6 +1770,11 @@ def main(page: ft.Page):
         value=app_settings["webhook_enabled"],
         active_color="#4F46E5",
     )
+    bulk_unbanned_wh_switch = ft.Switch(
+        label="Bulk Mode: Only Send Unbanned to Webhook",
+        value=app_settings["bulk_only_unbanned_wh"],
+        active_color="#F97316",
+    )
     auto_save_switch = ft.Switch(
         label="Auto-Save Verified Accounts on Full Check",
         value=app_settings["auto_save_full"],
@@ -1573,7 +1786,7 @@ def main(page: ft.Page):
         active_color="#06B6D4",
     )
     wh_status_text = ft.Text(
-        "Active • CV2 Panel + [username-token.txt]" if (app_settings["webhook_enabled"] and webhook_cfg["url"]) else "Disabled • Set URL & toggle ON",
+        "Active • Clean CV2 Panel + [username-token.txt]" if (app_settings["webhook_enabled"] and webhook_cfg["url"]) else "Disabled • Set URL & toggle ON",
         size=12,
         weight=ft.FontWeight.W_600,
         color="#047857" if (app_settings["webhook_enabled"] and webhook_cfg["url"]) else "#64748B",
@@ -1589,10 +1802,11 @@ def main(page: ft.Page):
         app_settings["webhook_enabled"] = enabled
         app_settings["auto_save_full"] = bool(auto_save_switch.value)
         app_settings["auto_clear_clip"] = bool(auto_clip_switch.value)
+        app_settings["bulk_only_unbanned_wh"] = bool(bulk_unbanned_wh_switch.value)
         persist_webhook_url()
         persist_settings()
         if enabled and url:
-            wh_status_text.value = "Active • CV2 Panel + [username-token.txt]"
+            wh_status_text.value = "Active • Clean CV2 Panel + [username-token.txt]"
             wh_status_text.color = "#047857"
         else:
             wh_status_text.value = "Disabled • Set URL & toggle ON"
@@ -1605,7 +1819,7 @@ def main(page: ft.Page):
         if not url.startswith("http"):
             toast("Enter a valid Discord Webhook URL first.", "#B45309")
             return
-        toast("Sending CV2 test panel + token file...")
+        toast("Sending clean CV2 test panel + token file...")
 
         def _w():
             ok, msg = send_discord_cv2_webhook(
@@ -1616,13 +1830,13 @@ def main(page: ft.Page):
                 session["results"]["Hypixel"],
                 session["results"]["DonutSMP"],
                 emojis=cv2_emojis,
-                trigger="CV2 Webhook Test",
+                trigger="CV2 Test",
             )
             toast(msg, "#047857" if ok else "#B91C1C")
 
         threading.Thread(target=_w, daemon=True).start()
 
-    # CV2 Emoji Customizer Fields
+    # Main-Only CV2 Emoji Customizer Fields
     emoji_fields = {}
     emoji_rows = []
     for key, label in EMOJI_LABELS:
@@ -1647,7 +1861,7 @@ def main(page: ft.Page):
             tf.value = cv2_emojis[key]
         persist_emojis()
         page.update()
-        toast("All CV2 emojis saved!", "#047857")
+        toast("CV2 emojis saved!", "#047857")
 
     def reset_cv2_emojis(e=None):
         for key, tf in emoji_fields.items():
@@ -1717,17 +1931,18 @@ def main(page: ft.Page):
         session["results"][label] = (tag, detail, proto, ping)
         bg, fg, border_c = tag_colors(tag)
         is_checking = tag == "CHECKING"
+        display_detail = detail if is_checking else format_ban_reason(detail, tag)
 
         if label == "Hypixel":
             hyp_badge.bgcolor = bg
             hyp_badge_txt.color = fg
             hyp_badge_txt.value = tag
-            hyp_detail.value = detail
+            hyp_detail.value = display_detail
             hyp_bar.visible = is_checking
             hyp_card.border = ft.border.all(1.8, border_c)
             hyp_meta.value = f"mc.hypixel.net • proto {proto} • {ping}" if proto != "—" else "mc.hypixel.net:25565"
             mini_hypixel.value = tag
-            if tag in ("UNBANNED", "BANNED"):
+            if tag in ("UNBANNED", "BLOCKED", "BANNED"):
                 hyp_card.scale = 1.02
                 page.update()
                 time.sleep(0.14)
@@ -1736,12 +1951,12 @@ def main(page: ft.Page):
             don_badge.bgcolor = bg
             don_badge_txt.color = fg
             don_badge_txt.value = tag
-            don_detail.value = detail
+            don_detail.value = display_detail
             don_bar.visible = is_checking
             don_card.border = ft.border.all(1.8, border_c)
             don_meta.value = f"donutsmp.net • proto {proto} • {ping}" if proto != "—" else "donutsmp.net:25565"
             mini_donut.value = tag
-            if tag in ("UNBANNED", "BANNED"):
+            if tag in ("UNBANNED", "BLOCKED", "BANNED"):
                 don_card.scale = 1.02
                 page.update()
                 time.sleep(0.14)
@@ -1750,7 +1965,7 @@ def main(page: ft.Page):
             custom_badge.bgcolor = bg
             custom_badge_txt.color = fg
             custom_badge_txt.value = tag
-            custom_detail.value = f"{detail} (proto {proto}, {ping})" if proto != "—" else detail
+            custom_detail.value = f"{display_detail} (proto {proto}, {ping})" if proto != "—" else display_detail
             custom_bar.visible = is_checking
         page.update()
 
@@ -1857,7 +2072,7 @@ def main(page: ft.Page):
                     save_current_token(silent=True)
 
                 if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    full_step_text.value = "Step 3/3: Sending CV2 panel + token file..."
+                    full_step_text.value = "Step 3/3: Sending clean CV2 panel + token file..."
                     page.update()
                     ok, msg = send_discord_cv2_webhook(
                         webhook_cfg["url"],
@@ -2051,8 +2266,8 @@ def main(page: ft.Page):
             f"Grim Token Report\n"
             f"Username: {session['name']}\n"
             f"UUID: {session['uuid']}\n"
-            f"Hypixel: [{hyp[0]}] {hyp[1]}\n"
-            f"DonutSMP: [{don[0]}] {don[1]}"
+            f"Hypixel: [{hyp[0]}] {format_ban_reason(hyp[1], hyp[0])}\n"
+            f"DonutSMP: [{don[0]}] {format_ban_reason(don[1], don[0])}"
         )
         copy_text(report, "Full report")
 
@@ -2089,6 +2304,23 @@ def main(page: ft.Page):
         )
         tile.on_click = bounce_click(tile, on_click)
         return tile
+
+    def stat_box(label, val_ctrl, bg="#F8FAFC"):
+        return ft.Container(
+            expand=True,
+            bgcolor=bg,
+            border_radius=12,
+            padding=10,
+            border=ft.border.all(1, "#E2E8F0"),
+            content=ft.Column(
+                [
+                    ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color="#64748B"),
+                    val_ctrl,
+                ],
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=2,
+            ),
+        )
 
     # ---------- Screens ----------
     home_screen = ft.Column(
@@ -2137,7 +2369,7 @@ def main(page: ft.Page):
             ft.Text("QUICK MENU", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
             ft.Row(
                 [
-                    quick_tile(ICONS.SHIELD, "Ban & Batch", "Hypixel, Donut & Queue", "#E0E7FF", "#4338CA", lambda _: switch_tab(1)),
+                    quick_tile(ICONS.SHIELD, "Bans & Bulk", "Live check + .txt bulk", "#E0E7FF", "#4338CA", lambda _: switch_tab(1)),
                     quick_tile(ICONS.BOOKMARK, "Saved Vault", "AES-encrypted tokens", "#D1FAE5", "#047857", lambda _: switch_tab(2)),
                 ],
                 spacing=12,
@@ -2168,6 +2400,69 @@ def main(page: ft.Page):
                 width=float("inf"),
                 on_click=save_current_token,
             ),
+            ft.Text("BULK TOKEN CHECKER (.TXT FILE)", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            card(
+                ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.ElevatedButton(
+                                    "Import .txt File",
+                                    icon=ICONS.UPLOAD_FILE,
+                                    bgcolor="#EEF2FF",
+                                    color="#4F46E5",
+                                    expand=True,
+                                    on_click=pick_bulk_txt,
+                                ),
+                                ft.ElevatedButton(
+                                    "Copy Summary",
+                                    icon=ICONS.COPY,
+                                    bgcolor="#F1F5F9",
+                                    color="#0F172A",
+                                    expand=True,
+                                    on_click=copy_bulk_results,
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        bulk_file_info,
+                        bulk_field,
+                        ft.Row(
+                            [
+                                stat_box("TOTAL", stat_total),
+                                stat_box("VALID", stat_valid, "#ECFDF5"),
+                                stat_box("UNBAN", stat_unbanned, "#F0F9FF"),
+                                stat_box("INVALID", stat_invalid, "#FEF2F2"),
+                            ],
+                            spacing=6,
+                        ),
+                        bulk_bar,
+                        bulk_status_txt,
+                        ft.Row(
+                            [
+                                ft.ElevatedButton(
+                                    "Start Bulk Check",
+                                    icon=ICONS.BOLT,
+                                    bgcolor="#059669",
+                                    color="#FFFFFF",
+                                    expand=True,
+                                    on_click=run_bulk_check,
+                                ),
+                                ft.ElevatedButton(
+                                    "Stop",
+                                    icon=ICONS.STOP,
+                                    bgcolor="#FEE2E2",
+                                    color="#DC2626",
+                                    on_click=stop_bulk_check,
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                        bulk_feed_col,
+                    ],
+                    spacing=10,
+                )
+            ),
             ft.Text("CUSTOM SERVER CHECK", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
             card(
                 ft.Column(
@@ -2182,25 +2477,6 @@ def main(page: ft.Page):
                             color="#4F46E5",
                             width=float("inf"),
                             on_click=do_custom_check,
-                        ),
-                    ],
-                    spacing=10,
-                )
-            ),
-            ft.Text("BATCH MULTI-TOKEN CHECKER", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
-            card(
-                ft.Column(
-                    [
-                        batch_field,
-                        batch_bar,
-                        batch_status_txt,
-                        ft.ElevatedButton(
-                            "Start Batch Full Check",
-                            icon=ICONS.BOLT,
-                            bgcolor="#059669",
-                            color="#FFFFFF",
-                            width=float("inf"),
-                            on_click=run_batch_check,
                         ),
                     ],
                     spacing=10,
@@ -2233,10 +2509,11 @@ def main(page: ft.Page):
             ft.Row(
                 [
                     ft.ElevatedButton("All", bgcolor="#EEF2FF", color="#4F46E5", expand=True, on_click=lambda _: set_vault_filter("ALL")),
-                    ft.ElevatedButton("Unbanned", bgcolor="#D1FAE5", color="#047857", expand=True, on_click=lambda _: set_vault_filter("UNBANNED")),
-                    ft.ElevatedButton("Banned", bgcolor="#FEE2E2", color="#B91C1C", expand=True, on_click=lambda _: set_vault_filter("BANNED")),
+                    ft.ElevatedButton("Unban", bgcolor="#D1FAE5", color="#047857", expand=True, on_click=lambda _: set_vault_filter("UNBANNED")),
+                    ft.ElevatedButton("Block", bgcolor="#FFEDD5", color="#C2410C", expand=True, on_click=lambda _: set_vault_filter("BLOCKED")),
+                    ft.ElevatedButton("Ban", bgcolor="#FEE2E2", color="#B91C1C", expand=True, on_click=lambda _: set_vault_filter("BANNED")),
                 ],
-                spacing=8,
+                spacing=6,
             ),
             ft.ElevatedButton(
                 "Export Vault Summary to Clipboard",
@@ -2261,13 +2538,14 @@ def main(page: ft.Page):
                         ft.Row(
                             [
                                 ft.Icon(ICONS.LINK, color="#4F46E5", size=20),
-                                ft.Text("CV2 Panel + [username-token.txt]", size=15, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                                ft.Text("Clean CV2 Panel + [username-token.txt]", size=14, weight=ft.FontWeight.BOLD, color="#0F172A"),
                             ],
                             spacing=8,
                         ),
                         wh_status_text,
                         wh_url_field,
                         wh_enable_switch,
+                        bulk_unbanned_wh_switch,
                         auto_save_switch,
                         auto_clip_switch,
                         ft.Container(
@@ -2277,10 +2555,10 @@ def main(page: ft.Page):
                             border=ft.border.all(1, "#E2E8F0"),
                             content=ft.Column(
                                 [
-                                    ft.Text("CV2 Webhook Payload Details", size=12, weight=ft.FontWeight.BOLD, color="#0F172A"),
-                                    ft.Text("• Uses Discord Components V2 Container Panel", size=11, color="#475569"),
-                                    ft.Text("• Sends token as attached file: [username-token.txt]", size=11, color="#475569"),
-                                    ft.Text("• Includes Minecraft face thumbnail + custom CV2 emojis", size=11, color="#475569"),
+                                    ft.Text("Clean CV2 Format", size=12, weight=ft.FontWeight.BOLD, color="#0F172A"),
+                                    ft.Text("• Minimalist layout — emojis only on key items", size=11, color="#475569"),
+                                    ft.Text("• Cleanly formats BLOCKED / BANNED / UNBANNED reasons", size=11, color="#475569"),
+                                    ft.Text("• Attaches [username-token.txt] + Minecraft face thumbnail", size=11, color="#475569"),
                                 ],
                                 spacing=4,
                             ),
@@ -2310,12 +2588,12 @@ def main(page: ft.Page):
                     spacing=10,
                 )
             ),
-            ft.Text("CV2 EMOJI CUSTOMIZER", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
+            ft.Text("CV2 EMOJI CUSTOMIZER (MAIN ONLY)", size=12, weight=ft.FontWeight.BOLD, color="#64748B"),
             card(
                 ft.Column(
                     [
                         ft.Text(
-                            "Customize every emoji shown inside your Discord CV2 panel. Supports standard Unicode emojis or Discord custom emojis like <a:crown:123456789>.",
+                            "Set custom emojis for the main CV2 elements only (Unicode or Discord custom/animated emojis like <:hypixel:123>).",
                             size=11,
                             color="#475569",
                         ),
@@ -2508,7 +2786,7 @@ def main(page: ft.Page):
                         ft.Divider(height=1, color="#E2E8F0"),
                         info_row("Vault Security", ft.Text("AES-128 + HMAC-SHA256 + PIN", weight=ft.FontWeight.BOLD, color="#047857")),
                         ft.Divider(height=1, color="#E2E8F0"),
-                        info_row("Webhook Engine", ft.Text("Discord CV2 Panel + .txt File", weight=ft.FontWeight.BOLD, color="#0F172A")),
+                        info_row("Webhook Engine", ft.Text("Clean CV2 Panel + .txt File", weight=ft.FontWeight.BOLD, color="#0F172A")),
                     ],
                     spacing=12,
                 )
@@ -2517,10 +2795,10 @@ def main(page: ft.Page):
             card(
                 ft.Column(
                     [
-                        ft.Text("• One-Tap Full Check: Login → Hypixel/DonutSMP Ban Check → Auto-Save → CV2 Webhook", size=12, color="#334155"),
-                        ft.Text("• Batch Multi-Token Queue Checker for scanning multiple accounts automatically", size=12, color="#334155"),
-                        ft.Text("• Discord Components V2 Panel with custom emojis, face thumbnail & [username-token.txt]", size=12, color="#334155"),
-                        ft.Text("• AES-128 Encrypted Local Vault with optional PBKDF2-SHA256 Master PIN & clipboard auto-wipe", size=12, color="#334155"),
+                        ft.Text("• One-Tap Full Check: Login → Hypixel/DonutSMP Ban & Block Check → Auto-Save → CV2", size=12, color="#334155"),
+                        ft.Text("• Bulk .txt File Checker: Import 1-token-per-line files with live stats & stop control", size=12, color="#334155"),
+                        ft.Text("• Minimalist Discord CV2 Panel with formatted ban/block reasons & [username-token.txt]", size=12, color="#334155"),
+                        ft.Text("• AES-128 Encrypted Local Vault with PBKDF2-SHA256 Master PIN & 30s clipboard auto-wipe", size=12, color="#334155"),
                     ],
                     spacing=6,
                 )
@@ -2572,7 +2850,7 @@ def main(page: ft.Page):
                 ),
             ),
             ft.NavigationDrawerDestination(icon=ICONS.HOME_OUTLINED, selected_icon=ICONS.HOME, label="Dashboard"),
-            ft.NavigationDrawerDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Bans & Batch"),
+            ft.NavigationDrawerDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Bans & Bulk .txt"),
             ft.NavigationDrawerDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Encrypted Vault"),
             ft.NavigationDrawerDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="CV2, Emojis & PIN"),
             ft.NavigationDrawerDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Credits & Info"),
@@ -2646,7 +2924,7 @@ def main(page: ft.Page):
         ),
     )
 
-    # ---------- PIN Lock Overlay (Shown only if Master PIN is Enabled) ----------
+    # ---------- PIN Lock Overlay ----------
     pin_unlock_input = ft.TextField(
         label="Enter Master PIN",
         password=True,
@@ -2673,7 +2951,7 @@ def main(page: ft.Page):
             load_encrypted_data()
             wh_url_field.value = webhook_cfg["url"]
             if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                wh_status_text.value = "Active • CV2 Panel + [username-token.txt]"
+                wh_status_text.value = "Active • Clean CV2 Panel + [username-token.txt]"
                 wh_status_text.color = "#047857"
             render_saved_list()
             pin_lock_overlay.visible = False

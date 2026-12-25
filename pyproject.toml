@@ -1,6 +1,6 @@
 [project]
 name = "grim-token-login"
-version = "4.0.0"
+version = "5.0.0"
 description = "Grim Token Login - Native Minecraft Token & Live Ban Checker"
 requires-python = ">=3.9"
 dependencies = [
