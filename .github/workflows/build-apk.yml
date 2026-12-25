@@ -34,8 +34,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install "flet[all]==0.28.3"
 
-      - name: Build Android APK
-        run: flet build apk
+      - name: Build Android APK (Release Signed if Keystore Secrets Configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "Using persistent release signing keystore for in-place APK updates..."
+            echo "$KEYSTORE_B64" | base64 --decode > grim-release.jks
+            flet build apk \
+              --build-version 6.1.0 \
+              --build-number 7 \
+              --android-signing-key-store "$(pwd)/grim-release.jks" \
+              --android-signing-key-store-password "$KEYSTORE_PASS" \
+              --android-signing-key-alias "$KEY_ALIAS" \
+              --android-signing-key-password "$KEY_PASS"
+            rm -f grim-release.jks
+          else
+            echo "WARNING: Release keystore secrets not configured; building with default debug key."
+            flet build apk --build-version 6.1.0 --build-number 7
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
