@@ -1,6 +1,6 @@
 [project]
 name = "grim-token-login"
-version = "6.3.0"
+version = "6.3.1"
 description = "Grim Token Checker - Glassmorphism Native Account & Live Ban Checker"
 requires-python = ">=3.9"
 dependencies = [
@@ -12,7 +12,7 @@ org = "com.grimdev"
 product = "Grim Token Checker"
 company = "Grim"
 copyright = "Copyright (C) 2026 Baba Totka"
-build_number = 9
+build_number = 10
 
 [tool.flet.app]
 path = "src"

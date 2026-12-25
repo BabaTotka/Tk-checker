@@ -35,8 +35,8 @@ import flet as ft
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Grim Token Checker"
 APP_SUBTITLE = "v6.3 Glass Edition"
-APP_VERSION = "6.3.0"
-APP_BUILD_NUMBER = 9
+APP_VERSION = "6.3.1"
+APP_BUILD_NUMBER = 10
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
