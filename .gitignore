@@ -1,12 +1,17 @@
-# Never commit secrets, keystores, token dumps, or build outputs!
+# Secrets, keystores, databases, and build artifacts — never commit!
 *.jks
 *.keystore
 *.p12
 .env
 .env.*
-*-token.txt
-tokens.txt
-capes.txt
+*.db
+*.sqlite
+*.sqlite3
+Accountinfo.txt
+hits.txt
+steam-results.txt
+steam-multi-results.txt
+steam-saved-results.txt
 *.apk
 *.aab
 build/
