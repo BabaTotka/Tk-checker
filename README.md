@@ -1,11 +1,14 @@
-# Steam Checker v12.0.0 (Cyber Glass Pro • Clean Hit Export & Real-Time Bulk Engine)
+# Grim Token Checker v7.4.0 (Pro Bulk Engine & Clean Hit Export)
 
 Created by **Baba Totka** (`godx_totka` | `1585319699166789654`).
 
-## What's New in v12.0.0
-- **Clean Bulk Export Hits (1 Token Per Line):** Exports ONLY working hits from the Bulk Check area, strictly 1 token/combo per line (`username:password` or raw token) with zero headers, numbering, or extra text. Also includes one-tap **Copy Hits** and a separate **Report** export (`hits_report.txt`) for detailed game breakdowns.
-- **Fixed Real-Time Bulk Engine:** Resolved the bulk check progress freeze where counters stayed at `0 / N` until all entries were queued. Now streams live results, real-time **CPM (Checks/Min)**, and **ETA**, and removes the 150-result cap so large lists never drop hits on export.
-- **Android Export & Auto-Save Fix:** Fixes Android SAF `/document/...` write errors by automatically saving to `Download/SteamChecker/` (plus clipboard copy) and auto-saving `autosave_hits.txt` at the end of every bulk run.
-- **Pro Bulk Controls:** Added **Pause / Resume**, **Dedupe** (cleans blank lines & duplicates), **Retry Bad** (re-queues failed entries with one tap), **Filter Chips** (`All` / `Hits` / `Value` / `Failed`), live result search, and per-card **Copy** & **Inspect** buttons.
-- **Consistent APK Release Metadata:** Synced `v12.0.0` (`build_number = 23`) across `src/main.py`, `pyproject.toml`, and `.github/workflows/build-apk.yml`.
-- **All v7.7.0 Features Preserved:** Full Steam Auth (`username:password`, RSA PKCS#1 v1.5, `X-eresult` fix, Steam Guard detection), VAC/Game/Trade Ban & Country XML/HTML fallback, Proxy Rotation (Direct / Single / List `.txt`), Notable Games & Playtime, Premium Discord CV2 Panel, 8-Slot Emoji Config, AES-128 Vault, and Cyber Glass Pro Dark/Light UI.
+## What's New in v7.4.0
+- **Clean Bulk Export Hits (1 Token Per Line):** Exports ONLY valid hits from the Multi Token Check area, strictly 1 raw token per line with zero headers, numbering, usernames, or extra text (`hits.txt`). Includes one-tap **Copy Hits**, separate **Full Report** (`hits_report.txt`), and Saved Vault 1-line token export.
+- **Concurrent Multi-Threaded Bulk Engine:** Upgraded Multi Token Check to `ThreadPoolExecutor` with configurable **Bulk Check Workers (1–12)** and **Bulk Fast Mode** (skips DonutSMP stats for blazing-fast token validation) in Settings.
+- **Pause/Resume, Live CPM & ETA, Dedupe & Retry Failed:** Full bulk control with Pause/Resume mid-batch, live Checks/Min (CPM) and ETA telemetry, one-tap queue **Dedupe**, **Retry Failed**, result filters (**All / Hits / Capes / Failed**), live search, and per-card **Copy** & **Load in Single Check** buttons.
+- **Critical Bug Fixes:**
+  - Removed the 40-result truncation cap (`all_results` stores every hit with its exact token so large lists never lose hits on export).
+  - Fixed Android SAF `/document/...` export errors with automatic fallback to `Download/GrimTokenChecker/` + clipboard copy + `autosave_hits.txt` backup after every bulk run.
+  - Crash-proofed bulk workers and added thread-safe locking around vault writes.
+  - Synced `v7.4.0` (`build_number = 15`) across `src/main.py`, `pyproject.toml`, and `.github/workflows/build-apk.yml`.
+- **All v6.3.1 Features Preserved:** Mojang HTTP 403 WAF fix, Hypixel/DonutSMP/Custom live Java ban checks, rotating 10-slot DonutSMP API pool, Discord CV2 webhook + 10-slot Emoji Customizer, AES-128 encrypted Vault & Login Key gate, and Dark/Light Glassmorphism UI.

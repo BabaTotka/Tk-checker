@@ -1,7 +1,7 @@
 [project]
-name = "steam-checker"
-version = "12.0.0"
-description = "Steam Checker - Glassmorphism Steam Account Information & Status Checker"
+name = "grim-token-login"
+version = "7.4.0"
+description = "Grim Token Checker - Glassmorphism Native Account & Live Ban Checker"
 requires-python = ">=3.9"
 dependencies = [
   "flet==0.28.3",
@@ -9,10 +9,10 @@ dependencies = [
 
 [tool.flet]
 org = "com.grimdev"
-product = "Steam Checker"
+product = "Grim Token Checker"
 company = "Grim"
 copyright = "Copyright (C) 2026 Baba Totka"
-build_number = 23
+build_number = 15
 
 [tool.flet.app]
 path = "src"
