@@ -39,9 +39,9 @@ import flet as ft
 
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Grim Token Checker"
-APP_SUBTITLE = "v7.6 Token × Cookie"
-APP_VERSION = "7.6.0"
-APP_BUILD_NUMBER = 17
+APP_SUBTITLE = "v7.7 Token × Cookie"
+APP_VERSION = "7.7.0"
+APP_BUILD_NUMBER = 18
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
@@ -133,10 +133,23 @@ DEVELOPER_SUPPORT_DISCLOSURE = (
 # Easy-to-update What's New announcements (just add a dict at the top for future versions)
 WHATS_NEW_UPDATES = [
     {
+        "version": "v7.7.0",
+        "title": "Fixed Cookie Redirect Step-1 HTTP 200, Full Cookie Jar & Header Overflow Fix",
+        "date": "27 Dec 2026",
+        "is_new": True,
+        "description": (
+            "Fixed 'Redirect chain ended at step 1 (HTTP 200) without token' by preserving Set-Cookie headers "
+            "across every SISU/Microsoft hop, automatically handling HTTP 200 auto-submit forms (fmHF / KMSI / "
+            "Xbox consent) and JS redirects, and adding a 2-pass fallback using the full Netscape cookie jar "
+            "(WLSSC, SDIDC, __Host-MSAAUTHP, MSPPre) + RPS-to-XSTS exchange. Also fixed the top-right header "
+            "icon clipping on mobile screens."
+        ),
+    },
+    {
         "version": "v7.6.0",
         "title": "Ported Open-Source mcchecker Cookie Auth Engine (SISU + nopa Strip + Item1/Item2)",
         "date": "27 Dec 2026",
-        "is_new": True,
+        "is_new": False,
         "description": (
             "Ported the exact working cookie authentication engine from mcchecker (cookieauth.go) into Python: "
             "extracts __Host-MSAAUTHP from login.live.com Netscape cookies, hits sisu.xboxlive.com with dynamic "
@@ -1460,9 +1473,11 @@ def save_text_to_local_fallback(filename, text_data):
 
 
 
-# ===================== MINECRAFT NETSCAPE COOKIE CHECKER ENGINE (v7.6 mcchecker Port) =====================
+# ===================== MINECRAFT NETSCAPE COOKIE CHECKER ENGINE (v7.7 Bulletproof SISU) =====================
 MC_XBOX_LOGIN_URL = "https://api.minecraftservices.com/authentication/login_with_xbox"
 MC_ENTITLEMENTS_URL = "https://api.minecraftservices.com/entitlements/mcstore"
+XBL_AUTH_URL = "https://user.auth.xboxlive.com/user/authenticate"
+XSTS_AUTH_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
 COOKIE_FIREFOX_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:122.0) Gecko/20100101 Firefox/122.0"
 
 
@@ -1608,19 +1623,84 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _HopCookieJar:
+    """Preserves initial cookies + absorbs Set-Cookie across SISU/Live/Xbox redirects."""
+    def __init__(self, initial_cookies=None):
+        self.items = []
+        for c in (initial_cookies or []):
+            self.items.append({
+                "domain": (c.get("domain") or "").lower().strip(),
+                "path": c.get("path") or "/",
+                "name": (c.get("name") or "").strip(),
+                "value": (c.get("value") or "").strip(),
+            })
+
+    def _matches(self, cdom, host):
+        cd = cdom.lstrip(".").lower()
+        h = host.lower()
+        if not cd or not h:
+            return False
+        return h == cd or h.endswith("." + cd)
+
+    def header_for(self, url):
+        p = urllib.parse.urlparse(url)
+        host = (p.hostname or "").lower()
+        path = p.path or "/"
+        chosen = {}
+        for c in self.items:
+            if not c["name"]:
+                continue
+            if self._matches(c["domain"], host):
+                cpath = c["path"] or "/"
+                if cpath == "/" or path.startswith(cpath):
+                    chosen[c["name"]] = c["value"]
+        return "; ".join(f"{k}={v}" for k, v in chosen.items())
+
+    def absorb(self, url, headers):
+        if not headers:
+            return
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        try:
+            raw_list = headers.get_all("Set-Cookie") or []
+        except Exception:
+            raw_list = []
+        for sc in raw_list:
+            parts = [p.strip() for p in sc.split(";")]
+            if not parts or "=" not in parts[0]:
+                continue
+            name, val = parts[0].split("=", 1)
+            name, val = name.strip(), val.strip()
+            dom = host
+            path = "/"
+            for attr in parts[1:]:
+                al = attr.lower()
+                if al.startswith("domain="):
+                    dom = attr.split("=", 1)[1].strip().lower()
+                elif al.startswith("path="):
+                    path = attr.split("=", 1)[1].strip() or "/"
+            replaced = False
+            for c in self.items:
+                if c["name"] == name and c["domain"].lstrip(".") == dom.lstrip("."):
+                    c["value"] = val
+                    c["path"] = path
+                    replaced = True
+                    break
+            if not replaced:
+                self.items.append({"domain": dom, "path": path, "name": name, "value": val})
+
+
 def _random_digit_str(length):
-    # Ported directly from mcchecker/cookieauth.go
     digits = "012346789"
     return "".join(random.choice(digits) for _ in range(length))
 
 
-def _no_redirect_get(url, headers):
-    """Perform a single GET request without following redirects; returns (status, headers, body)."""
+def _no_redirect_request(url, headers, method="GET", data=None):
+    """Single HTTP request without auto-redirects; returns (status, headers, body)."""
     opener = urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=SSL_CONTEXT),
         _NoRedirectHandler(),
     )
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with opener.open(req, timeout=TIMEOUT_SECONDS) as resp:
             return resp.status, resp.headers, resp.read().decode("utf-8", errors="replace")
@@ -1635,14 +1715,14 @@ def _no_redirect_get(url, headers):
 
 
 def decode_xbox_fragment(fragment):
-    """Direct Python port of mcchecker/cookieauth.go decodeXboxFragment(fragment).
-
-    Extracts accessToken from URL fragment, base64-decodes JSON array, and reads
-    Item1 == 'rp://api.minecraftservices.com/' -> Item2['Token'] & Item2['DisplayClaims']['xui'][0]['uhs'].
-    """
+    """Decode SISU #accessToken= base64 JSON payload (supports Item1/Item2 AND ItemName/ItemData)."""
     parsed = urllib.parse.parse_qs(fragment or "", keep_blank_values=True)
     tok_list = parsed.get("accessToken") or []
     token_b64 = (tok_list[0] if tok_list else "").strip()
+    if not token_b64:
+        m = re.search(r"accessToken=([^&\s\"'<>]+)", fragment or "")
+        if m:
+            token_b64 = urllib.parse.unquote(m.group(1)).strip()
     if not token_b64:
         raise LoginError("No accessToken found in Xbox redirect fragment.")
 
@@ -1676,15 +1756,15 @@ def decode_xbox_fragment(fragment):
         if not isinstance(item, dict):
             continue
         item1 = str(item.get("Item1") or "")
-        if item1 == "rp://api.minecraftservices.com/":
-            item2 = item.get("Item2")
-            if isinstance(item2, dict):
-                token = str(item2.get("Token") or "")
-                dc = item2.get("DisplayClaims")
-                if isinstance(dc, dict):
-                    xui = dc.get("xui")
-                    if isinstance(xui, list) and xui and isinstance(xui[0], dict):
-                        uhs = str(xui[0].get("uhs") or "")
+        item2 = item.get("Item2") if isinstance(item.get("Item2"), dict) else (item.get("ItemData") if isinstance(item.get("ItemData"), dict) else item)
+        rp = (item1 or str(item2.get("RelyingParty") or "")).lower()
+        if "minecraftservices.com" in rp:
+            token = str(item2.get("Token") or "")
+            dc = item2.get("DisplayClaims")
+            if isinstance(dc, dict):
+                xui = dc.get("xui")
+                if isinstance(xui, list) and xui and isinstance(xui[0], dict):
+                    uhs = str(xui[0].get("uhs") or "")
             if token and uhs:
                 break
 
@@ -1693,8 +1773,128 @@ def decode_xbox_fragment(fragment):
     return uhs, token
 
 
-def cookie_xbox_auth(msauth_cookie):
-    """Direct Python port of mcchecker/cookieauth.go cookieXboxAuth(msauthCookie)."""
+def _extract_http200_next_step(body, current_url):
+    """Inspect an HTTP 200 HTML page from Microsoft/SISU for tokens, JS redirects, or auto-submit forms.
+
+    Returns (action_type, payload) where action_type is:
+      - 'TOKEN_FRAG': payload is fragment string containing accessToken=...
+      - 'RPS_TOKEN': payload is raw RPS access_token
+      - 'REDIRECT': payload is next URL string
+      - 'FORM_POST': payload is (action_url, form_fields_dict)
+      - 'NONE': payload is human-readable diagnostic reason
+    """
+    if not body:
+        return "NONE", "Empty HTTP 200 response"
+
+    # 1. Direct accessToken (SISU) or access_token (OAuth) embedded in HTML/JS
+    m_at = re.search(r"accessToken=([A-Za-z0-9+/=_%-]{40,})", body)
+    if m_at:
+        return "TOKEN_FRAG", f"accessToken={m_at.group(1)}"
+
+    m_rps = re.search(r"[#?&]access_token=([^&\"'\s<>]{20,})", body)
+    if m_rps:
+        return "RPS_TOKEN", urllib.parse.unquote(m_rps.group(1))
+
+    # 2. JS redirect (window.location / location.replace / meta refresh)
+    m_js = re.search(
+        r"""(?:location\.replace|location\.assign|location\.href\s*=|window\.location\s*=)\s*\(?["'](https?://[^"']+)["']""",
+        body,
+        re.I,
+    )
+    if m_js:
+        u = m_js.group(1).replace("\\u0026", "&").replace("&amp;", "&")
+        return "REDIRECT", u
+
+    m_meta = re.search(r'<meta[^>]+http-equiv=["\']refresh["\'][^>]+url=([^"\'>\s]+)', body, re.I)
+    if m_meta:
+        u = m_meta.group(1).replace("&amp;", "&")
+        return "REDIRECT", urllib.parse.urljoin(current_url, u)
+
+    # 3. Auto-submit HTML form (fmHF / post.srf / sisu / KMSI / consent)
+    for m_form in re.finditer(r'<form\b([^>]*)>(.*?)</form>', body, re.I | re.S):
+        f_attrs = m_form.group(1)
+        f_inner = m_form.group(2)
+        m_act = re.search(r'action=["\']([^"\']+)["\']', f_attrs, re.I)
+        if not m_act:
+            continue
+        action_url = urllib.parse.urljoin(current_url, m_act.group(1).replace("&amp;", "&"))
+        # Skip empty username/password login forms (cookie expired)
+        if re.search(r'type=["\']password["\']', f_inner, re.I) and "fmHF" not in f_attrs and "fmHF" not in body:
+            continue
+        fields = {}
+        for inp_m in re.finditer(r"<input\b([^>]+)>", f_inner, re.I):
+            ia = inp_m.group(1)
+            mn = re.search(r'name=["\']([^"\']+)["\']', ia, re.I)
+            if not mn:
+                continue
+            mv = re.search(r'value=["\']([^"\']*)["\']', ia, re.I)
+            fields[mn.group(1)] = (mv.group(1) if mv else "").replace("&amp;", "&")
+        if fields:
+            return "FORM_POST", (action_url, fields)
+
+    # 4. Diagnose why Microsoft stopped at HTTP 200
+    low = body.lower()
+    host = urllib.parse.urlparse(current_url).hostname or "microsoft"
+    if "verify your identity" in low or "otc" in low or "two-step" in low or "proofs" in low or "security info" in low:
+        return "NONE", f"2FA / identity verification required ({host})"
+    if "account has been locked" in low or "abuse" in low or "suspended" in low:
+        return "NONE", f"Microsoft account locked ({host})"
+    if "creategamertag" in low or "createaccount" in low or "xbox.com/en-us/live" in low:
+        return "NONE", f"No Xbox profile / gamertag created ({host})"
+    if "loginfmt" in low or "passwd" in low or "sign in to your account" in low:
+        return "NONE", f"Cookie expired / revoked — Microsoft asked to sign in ({host})"
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.I | re.S)
+    title_txt = re.sub(r"\s+", " ", (m_title.group(1) if m_title else "")).strip()[:60]
+    return "NONE", f"Stopped at HTTP 200 on {host}" + (f" ({title_txt})" if title_txt else "")
+
+
+def _exchange_rps_to_mc_xsts(rps_token):
+    """Exchange Microsoft Live RPS access_token -> Xbox Live -> Minecraft XSTS (uhs, bearer)."""
+    xbl_tok = ""
+    uhs = ""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": COOKIE_FIREFOX_UA,
+    }
+    for prefix in ("d=", "t="):
+        body_bytes = json.dumps({
+            "Properties": {
+                "AuthMethod": "RPS",
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": f"{prefix}{rps_token}",
+            },
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT",
+        }).encode("utf-8")
+        st, resp_b = _http_request(XBL_AUTH_URL, headers=headers, data=body_bytes, method="POST")
+        if st == 200:
+            try:
+                j = json.loads(resp_b)
+                xbl_tok = j.get("Token") or ""
+                uhs = (j.get("DisplayClaims") or {}).get("xui", [{}])[0].get("uhs", "")
+                if xbl_tok and uhs:
+                    break
+            except Exception:
+                pass
+    if not xbl_tok:
+        raise LoginError("Xbox Live RPS exchange failed (cookie session revoked).")
+
+    xsts_bytes = json.dumps({
+        "Properties": {"SandboxId": "RETAIL", "UserTokens": [xbl_tok]},
+        "RelyingParty": "rp://api.minecraftservices.com/",
+        "TokenType": "JWT",
+    }).encode("utf-8")
+    st, resp_b = _http_request(XSTS_AUTH_URL, headers=headers, data=xsts_bytes, method="POST")
+    if st != 200:
+        raise LoginError(f"XSTS exchange failed (HTTP {st}).")
+    j = json.loads(resp_b)
+    x_uhs = (j.get("DisplayClaims") or {}).get("xui", [{}])[0].get("uhs", "") or uhs
+    return x_uhs, j["Token"]
+
+
+def _run_sisu_pass(jar, strip_nopa=True):
+    """Execute the SISU -> login.live.com -> redirect/form chain using the given _HopCookieJar."""
     ua = COOKIE_FIREFOX_UA
     xbox_url = (
         f"https://sisu.xboxlive.com/connect/XboxLive/?state=login"
@@ -1704,70 +1904,122 @@ def cookie_xbox_auth(msauth_cookie):
         f"&aid={_random_digit_str(10)}"
     )
 
-    # Step 1: Hit sisu.xboxlive.com with __Host-MSAAUTHP
-    st1, hdr1, body1 = _no_redirect_get(
-        xbox_url,
-        headers={
-            "User-Agent": ua,
-            "Referer": "https://www.minecraft.net/",
-            "Cookie": f"__Host-MSAAUTHP={msauth_cookie}",
-        },
-    )
-    if st1 not in (301, 302):
+    # Step 1: SISU connect
+    h1 = {"User-Agent": ua, "Referer": "https://www.minecraft.net/"}
+    ck1 = jar.header_for(xbox_url)
+    if ck1:
+        h1["Cookie"] = ck1
+    st1, hdr1, _ = _no_redirect_request(xbox_url, headers=h1)
+    jar.absorb(xbox_url, hdr1)
+    if st1 not in (301, 302, 303, 307, 308):
         raise LoginError(f"No redirect from Xbox SISU (HTTP {st1}).")
     sisu_loc = hdr1.get("Location") if hdr1 else ""
     if not sisu_loc:
         raise LoginError(f"Xbox SISU returned HTTP {st1} with empty Location.")
 
-    # Step 2: Strip `nopa` query parameter before hitting login.live.com OAuth!
-    parsed_sisu = urllib.parse.urlparse(sisu_loc)
-    q_pairs = urllib.parse.parse_qsl(parsed_sisu.query, keep_blank_values=True)
-    q_filtered = [(k, v) for (k, v) in q_pairs if k != "nopa"]
-    oauth_url = urllib.parse.urlunparse(
-        parsed_sisu._replace(query=urllib.parse.urlencode(q_filtered))
-    )
+    # Step 2: Strip nopa (if enabled) before hitting login.live.com
+    if strip_nopa:
+        parsed_sisu = urllib.parse.urlparse(sisu_loc)
+        q_pairs = urllib.parse.parse_qsl(parsed_sisu.query, keep_blank_values=True)
+        q_filtered = [(k, v) for (k, v) in q_pairs if k != "nopa"]
+        current_url = urllib.parse.urlunparse(parsed_sisu._replace(query=urllib.parse.urlencode(q_filtered)))
+    else:
+        current_url = urllib.parse.urljoin(xbox_url, sisu_loc)
 
-    st2, hdr2, body2 = _no_redirect_get(
-        oauth_url,
-        headers={
-            "User-Agent": ua,
-            "Cookie": f"__Host-MSAAUTHP={msauth_cookie}",
-        },
-    )
-    if st2 not in (301, 302):
-        low = (body2 or "").lower()
-        if "verify your identity" in low or "two-step" in low or "otc" in low:
-            raise LoginError(f"login.live.com requires 2FA verification (HTTP {st2}).")
-        if "account has been locked" in low:
-            raise LoginError(f"Microsoft account locked (HTTP {st2}).")
-        raise LoginError(f"login.live.com rejected cookie (HTTP {st2} — expired or revoked).")
+    method = "GET"
+    post_data = None
+    referer = "https://www.minecraft.net/"
 
-    code_loc = hdr2.get("Location") if hdr2 else ""
-    if not code_loc:
-        raise LoginError(f"login.live.com returned HTTP {st2} with no Location header.")
-
-    # Step 3: Follow up to 10 redirects until URL fragment contains accessToken
-    current_url = urllib.parse.urljoin(oauth_url, code_loc)
-    for step in range(1, 11):
+    # Step 3: Follow up to 14 hops (preserving cookies + handling HTTP 200 forms/JS redirects)
+    for step in range(1, 15):
         parsed_cur = urllib.parse.urlparse(current_url)
-        if parsed_cur.fragment:
+        if parsed_cur.fragment and "accessToken=" in parsed_cur.fragment:
             return decode_xbox_fragment(parsed_cur.fragment)
+        if "accessToken=" in (parsed_cur.query or ""):
+            return decode_xbox_fragment(parsed_cur.query)
+        m_rps_u = re.search(r"[#?&]access_token=([^&]+)", current_url)
+        if m_rps_u:
+            return _exchange_rps_to_mc_xsts(urllib.parse.unquote(m_rps_u.group(1)))
 
-        st_i, hdr_i, _ = _no_redirect_get(
-            current_url,
-            headers={
-                "User-Agent": ua,
-                "Referer": "https://www.minecraft.net/",
-            },
-        )
-        if st_i not in (301, 302):
-            raise LoginError(f"Redirect chain ended at step {step} (HTTP {st_i}) without token.")
-        next_loc = hdr_i.get("Location") if hdr_i else ""
-        if not next_loc:
-            raise LoginError(f"Redirect chain broken at step {step} — empty Location.")
-        current_url = urllib.parse.urljoin(current_url, next_loc)
+        hdrs = {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": referer,
+        }
+        ck_hdr = jar.header_for(current_url)
+        if ck_hdr:
+            hdrs["Cookie"] = ck_hdr
+        if method == "POST":
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+            hdrs["Origin"] = f"{parsed_cur.scheme}://{parsed_cur.netloc}"
 
-    raise LoginError("Redirect chain exceeded maximum depth (10).")
+        st_i, hdr_i, body_i = _no_redirect_request(current_url, headers=hdrs, method=method, data=post_data)
+        jar.absorb(current_url, hdr_i)
+        referer = current_url
+        method = "GET"
+        post_data = None
+
+        if st_i in (301, 302, 303, 307, 308):
+            next_loc = hdr_i.get("Location") if hdr_i else ""
+            if not next_loc:
+                raise LoginError(f"Redirect chain broken at step {step} — empty Location.")
+            current_url = urllib.parse.urljoin(current_url, next_loc)
+            continue
+
+        if st_i == 200:
+            act_type, payload = _extract_http200_next_step(body_i, current_url)
+            if act_type == "TOKEN_FRAG":
+                return decode_xbox_fragment(payload)
+            if act_type == "RPS_TOKEN":
+                return _exchange_rps_to_mc_xsts(payload)
+            if act_type == "REDIRECT":
+                current_url = payload
+                continue
+            if act_type == "FORM_POST":
+                act_url, fields = payload
+                current_url = act_url
+                method = "POST"
+                post_data = urllib.parse.urlencode(fields).encode("utf-8")
+                continue
+            raise LoginError(payload)
+
+        raise LoginError(f"Auth stopped at step {step} (HTTP {st_i}).")
+
+    raise LoginError("Redirect chain exceeded maximum depth (14).")
+
+
+def cookie_xbox_auth(msauth_cookie, all_cookies=None):
+    """2-pass SISU Xbox Auth:
+      Pass 1: Clean __Host-MSAAUTHP + hop Set-Cookie jar (exact mcchecker flow + HTTP 200 form/JS handling).
+      Pass 2: Full Netscape cookie jar (WLSSC, SDIDC, MSPPre, __Host-MSAAUTHP, etc.) fallback.
+    """
+    last_err = None
+
+    # Pass 1: __Host-MSAAUTHP only (seeded for login.live.com & sisu.xboxlive.com)
+    seed_1 = [
+        {"domain": "login.live.com", "path": "/", "name": "__Host-MSAAUTHP", "value": msauth_cookie},
+        {"domain": "sisu.xboxlive.com", "path": "/", "name": "__Host-MSAAUTHP", "value": msauth_cookie},
+    ]
+    try:
+        return _run_sisu_pass(_HopCookieJar(seed_1), strip_nopa=True)
+    except LoginError as err1:
+        last_err = err1
+
+    # Pass 2: Full Netscape cookie jar (all cookies from file) + strip_nopa=True
+    if all_cookies:
+        try:
+            return _run_sisu_pass(_HopCookieJar(all_cookies), strip_nopa=True)
+        except LoginError as err2:
+            last_err = err2
+
+        # Pass 3: Full Netscape cookie jar with nopa preserved
+        try:
+            return _run_sisu_pass(_HopCookieJar(all_cookies), strip_nopa=False)
+        except LoginError as err3:
+            last_err = err3
+
+    raise last_err or LoginError("Cookie authentication failed.")
 
 
 def cookie_mc_auth(uhs, bearer):
@@ -1829,7 +2081,7 @@ def _fetch_mc_ownership(mc_token):
 
 
 def authenticate_mc_cookie(raw_cookie_text):
-    """Full Minecraft Cookie Auth powered by the mcchecker SISU engine."""
+    """Full Minecraft Cookie Auth powered by the v7.7 SISU + Full-Jar engine."""
     cookies, meta = parse_netscape_cookies(raw_cookie_text)
     if not cookies:
         raise LoginError("Invalid cookie format. Expected Netscape tab-separated Microsoft cookies.")
@@ -1838,13 +2090,12 @@ def authenticate_mc_cookie(raw_cookie_text):
     if not msauth_cookie:
         raise LoginError("Missing __Host-MSAAUTHP cookie for login.live.com.")
 
-    uhs, bearer = cookie_xbox_auth(msauth_cookie)
+    uhs, bearer = cookie_xbox_auth(msauth_cookie, all_cookies=cookies)
     mc_token = cookie_mc_auth(uhs, bearer)
 
     try:
         name, uuid_str, capes = fetch_profile(mc_token)
     except LoginError:
-        # Valid Microsoft/Xbox cookie but no Minecraft Java profile created/owned
         raise LoginError("Cookie valid on Xbox, but account has no Minecraft Java profile.") from None
 
     ownership = _fetch_mc_ownership(mc_token)
@@ -5736,62 +5987,73 @@ def main(page: ft.Page):
         pill_bg, pill_fg, _ = tag_colors("UNBANNED" if logged else "IDLE")
         top_bar_container.bgcolor = th["glass_bg"]
         top_bar_container.border = ft.border.only(bottom=ft.BorderSide(1, th["glass_border"]))
-        top_bar_container.padding = ft.padding.only(left=10, right=12, top=14, bottom=10)
+        top_bar_container.padding = ft.padding.only(left=6, right=6, top=12, bottom=8)
         top_bar_container.content = ft.Row(
             [
-                ft.Row(
-                    [
-                        ft.IconButton(icon=ICONS.MENU, icon_color=th["text_primary"], on_click=lambda _: open_drawer()),
-                        ft.Column(
-                            [
-                                ft.Text(
-                                    "Grim Cookie Checker" if is_cookie else APP_TITLE,
-                                    size=16,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=th["text_primary"],
-                                ),
-                                ft.Text(
-                                    "COOKIE MODE • v7.6" if is_cookie else APP_SUBTITLE.upper(),
-                                    size=10,
-                                    weight=ft.FontWeight.BOLD,
-                                    color="#14B8A6" if is_cookie else th["accent"],
-                                ),
-                            ],
-                            spacing=0,
-                        ),
-                    ],
-                    spacing=4,
+                ft.IconButton(
+                    icon=ICONS.MENU,
+                    icon_color=th["text_primary"],
+                    icon_size=22,
+                    style=ft.ButtonStyle(padding=4),
+                    on_click=lambda _: open_drawer(),
                 ),
-                ft.Row(
+                ft.Column(
                     [
-                        ft.Container(
-                            bgcolor=pill_bg,
-                            padding=ft.padding.symmetric(horizontal=10, vertical=5),
-                            border_radius=999,
-                            content=ft.Text(active_name or ("Cookie" if is_cookie else "Guest"), size=11, weight=ft.FontWeight.BOLD, color=pill_fg),
+                        ft.Text(
+                            "Grim Cookie" if is_cookie else APP_TITLE,
+                            size=15,
+                            weight=ft.FontWeight.BOLD,
+                            color=th["text_primary"],
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
                         ),
-                        ft.IconButton(
-                            icon=ICONS.LIGHT_MODE if theme_state["name"] == "dark" else ICONS.DARK_MODE,
-                            icon_color=th["text_primary"],
-                            icon_size=19,
-                            tooltip="Toggle Dark/Light Theme",
-                            on_click=lambda _: (
-                                theme_state.__setitem__("name", "light" if theme_state["name"] == "dark" else "dark"),
-                                storage_set(STORAGE_KEY_THEME, theme_state["name"]),
-                                apply_theme_global(),
-                            ),
-                        ),
-                        ft.IconButton(
-                            icon=ICONS.INFO_OUTLINE,
-                            icon_color=th["accent"] if nav_state["index"] == 5 else th["text_primary"],
-                            tooltip="About & What's New",
-                            on_click=lambda _: switch_tab(5),
+                        ft.Text(
+                            "COOKIE MODE • v7.7" if is_cookie else APP_SUBTITLE.upper(),
+                            size=9,
+                            weight=ft.FontWeight.BOLD,
+                            color="#14B8A6" if is_cookie else th["accent"],
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
                         ),
                     ],
-                    spacing=2,
+                    spacing=0,
+                    expand=True,
+                ),
+                ft.Container(
+                    bgcolor=pill_bg,
+                    padding=ft.padding.symmetric(horizontal=8, vertical=4),
+                    border_radius=999,
+                    content=ft.Text(
+                        (active_name or ("Cookie" if is_cookie else "Guest"))[:12],
+                        size=10,
+                        weight=ft.FontWeight.BOLD,
+                        color=pill_fg,
+                        max_lines=1,
+                    ),
+                ),
+                ft.IconButton(
+                    icon=ICONS.LIGHT_MODE if theme_state["name"] == "dark" else ICONS.DARK_MODE,
+                    icon_color=th["text_primary"],
+                    icon_size=19,
+                    style=ft.ButtonStyle(padding=4),
+                    tooltip="Toggle Dark/Light Theme",
+                    on_click=lambda _: (
+                        theme_state.__setitem__("name", "light" if theme_state["name"] == "dark" else "dark"),
+                        storage_set(STORAGE_KEY_THEME, theme_state["name"]),
+                        apply_theme_global(),
+                    ),
+                ),
+                ft.IconButton(
+                    icon=ICONS.INFO_OUTLINE,
+                    icon_color=th["accent"] if nav_state["index"] == 5 else th["text_primary"],
+                    icon_size=19,
+                    style=ft.ButtonStyle(padding=4),
+                    tooltip="About & What's New",
+                    on_click=lambda _: switch_tab(5),
                 ),
             ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            spacing=2,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
     def render_active_screen():

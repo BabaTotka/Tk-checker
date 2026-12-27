@@ -1,13 +1,12 @@
-# Grim Token × Cookie Checker v7.6.0
+# Grim Token × Cookie Checker v7.7.0
 
 Created by **Baba Totka** (`godx_totka` | `1585319699166789654`).
 
-## What's New in v7.6.0
-- **Ported Open-Source `mcchecker` Cookie Auth Engine (`cookieauth.go` → Python):**
-  - Extracts `__Host-MSAAUTHP` directly from `login.live.com` lines in Netscape cookie files.
-  - Hits `sisu.xboxlive.com/connect/XboxLive/` with dynamic `cobrandId` (UUIDv4), 9-digit `tid`, 10-digit `aid`, Firefox 122 User-Agent, and `Referer: https://www.minecraft.net/`.
-  - **Strips the `nopa` query parameter** from the SISU `Location` URL before sending `__Host-MSAAUTHP` to `login.live.com` OAuth (fixes the false "Cookie dead / expired" rejection).
-  - Follows up to 10 non-auto-redirect hops until the `#accessToken=` fragment is received, then decodes the exact `Item1` (`rp://api.minecraftservices.com/`) / `Item2` (`Token` + `DisplayClaims.xui[0].uhs`) base64 JSON structure.
-  - Authenticates against `api.minecraftservices.com/authentication/login_with_xbox` with 5-retry exponential backoff + jitter on HTTP 429, then fetches profile, capes, ownership, and DonutSMP stats.
-- **Full Token × Cookie APK Suite Preserved:**
-  - 3-line menu switcher (`Switch to Cookie Checker` / `Switch to Token Checker`), Single & Bulk Cookie Check (`.txt` / `.zip` / pasted), strict 1-token-per-line **Export Hits**, **Copy Hits**, **Export `.zip`**, **Full Report**, live Hypixel/DonutSMP/Custom Ban Checks, Encrypted Token & Cookie Vaults, Discord CV2 Webhook + 10-slot Emoji Customizer, Panic Wipe, Login Key, and Quick Dark/Light Header Toggle.
+## What's New in v7.7.0
+- **Fixed `Redirect chain ended at step 1 (HTTP 200) without token`:**
+  - Added `_HopCookieJar` to preserve initial cookies AND absorb `Set-Cookie` headers across every `sisu.xboxlive.com`, `login.live.com`, and `account.live.com` redirect hop.
+  - Added automatic **HTTP 200 handler** (`_extract_http200_next_step`) that detects embedded `accessToken=`/`access_token=`, JS/meta redirects, and Microsoft auto-submit HTML forms (`fmHF`, `post.srf`, KMSI, Xbox consent) and submits them automatically.
+  - Added **3-Pass SISU Fallback**: Pass 1 uses clean `__Host-MSAAUTHP` + hop cookies; Pass 2 uses all Netscape cookies from the file (`WLSSC`, `SDIDC`, `MSPPre`, `__Host-MSAAUTHP`, etc.) with `nopa` stripped; Pass 3 retries with `nopa` preserved, plus automatic RPS -> Xbox Live -> XSTS exchange if Microsoft returns an OAuth `access_token`.
+  - Clear diagnostic error reporting showing exact host + reason (2FA, locked, expired, or no Xbox profile) if a cookie is genuinely dead.
+- **Fixed Top-Right Header Clipping on Mobile:** Compacted header title, status pill, and icon buttons so Hamburger (`☰`), Title, Status Pill, Dark/Light toggle, and Info (`ⓘ`) all fit cleanly without cutoff.
+- **All Token × Cookie Features Preserved (Build 18):** 3-line menu switcher, Single & Bulk Token/Cookie Check (`.txt` / `.zip` / pasted), strict 1-token-per-line **Export Hits**, **Copy Hits**, **Export `.zip`**, **Full Report**, live Hypixel/DonutSMP/Custom Ban Checks, Encrypted Token & Cookie Vaults, Discord CV2 Webhook + 10-slot Emoji Customizer, Panic Wipe, and Login Key.
