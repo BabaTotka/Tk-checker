@@ -1,7 +1,7 @@
 [project]
 name = "steam-checker"
 version = "12.0.0"
-description = "Steam Checker - Cyber Glass Pro Steam Account Statistics, Auth & Games Checker"
+description = "Steam Checker - Glassmorphism Steam Account Information & Status Checker"
 requires-python = ">=3.9"
 dependencies = [
   "flet==0.28.3",
@@ -12,7 +12,7 @@ org = "com.grimdev"
 product = "Steam Checker"
 company = "Grim"
 copyright = "Copyright (C) 2026 Baba Totka"
-build_number = 22
+build_number = 23
 
 [tool.flet.app]
 path = "src"

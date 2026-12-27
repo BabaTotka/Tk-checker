@@ -1,9 +1,11 @@
-# Steam Checker v12.0.0 (Build 22 • Master Pro)
+# Steam Checker v12.0.0 (Cyber Glass Pro • Clean Hit Export & Real-Time Bulk Engine)
 
 Created by **Baba Totka** (`godx_totka` | `1585319699166789654`).
 
-## What's Fixed in v12.0.0 (Build 22)
-- **Android Export Fix (`[Errno 2] /document/5851`):** Exports (`Accountinfo.txt` & `hits.txt`) now save directly to `/storage/emulated/0/Download/SteamChecker/` (with automatic fallback to app storage + clipboard copy) instead of hitting Flet 0.28.3's broken Android SAF virtual path.
-- **GitHub APK Updater Fix (`HTTP 404`):** `.github/workflows/build-apk.yml` now automatically publishes a GitHub Release (`v12.0.0`) with the signed `.apk` and `SHA256SUMS.txt` attached, and the in-app updater supports `/releases/latest`, `/releases`, `/tags`, configurable `owner/repo`, and an optional encrypted GitHub Token for private repos.
-- **In-Place APK Update Stability:** Preserves package ID `com.grimdev.steam_checker`, bumps `versionCode` to `22` (`versionName = 12.0.0`), removes `--obfuscate` compatibility friction, and supports persistent `.jks` signing via GitHub Secrets.
-- **All Previous Features Preserved:** Streaming 3,700+ Bulk Check queue, `Account Credentials: username:password` in `Accountinfo.txt`, 7-section Discord CV2 Webhook (private dev + public user), Paid/Free/Unknown Account Statistics, SQLite Saved Results (`All`/`Banned`/`Unbanned`), Proxy Rotation, Notable Games & Playtime, and custom dark-blue controller app icons.
+## What's New in v12.0.0
+- **Clean Bulk Export Hits (1 Token Per Line):** Exports ONLY working hits from the Bulk Check area, strictly 1 token/combo per line (`username:password` or raw token) with zero headers, numbering, or extra text. Also includes one-tap **Copy Hits** and a separate **Report** export (`hits_report.txt`) for detailed game breakdowns.
+- **Fixed Real-Time Bulk Engine:** Resolved the bulk check progress freeze where counters stayed at `0 / N` until all entries were queued. Now streams live results, real-time **CPM (Checks/Min)**, and **ETA**, and removes the 150-result cap so large lists never drop hits on export.
+- **Android Export & Auto-Save Fix:** Fixes Android SAF `/document/...` write errors by automatically saving to `Download/SteamChecker/` (plus clipboard copy) and auto-saving `autosave_hits.txt` at the end of every bulk run.
+- **Pro Bulk Controls:** Added **Pause / Resume**, **Dedupe** (cleans blank lines & duplicates), **Retry Bad** (re-queues failed entries with one tap), **Filter Chips** (`All` / `Hits` / `Value` / `Failed`), live result search, and per-card **Copy** & **Inspect** buttons.
+- **Consistent APK Release Metadata:** Synced `v12.0.0` (`build_number = 23`) across `src/main.py`, `pyproject.toml`, and `.github/workflows/build-apk.yml`.
+- **All v7.7.0 Features Preserved:** Full Steam Auth (`username:password`, RSA PKCS#1 v1.5, `X-eresult` fix, Steam Guard detection), VAC/Game/Trade Ban & Country XML/HTML fallback, Proxy Rotation (Direct / Single / List `.txt`), Notable Games & Playtime, Premium Discord CV2 Panel, 8-Slot Emoji Config, AES-128 Vault, and Cyber Glass Pro Dark/Light UI.

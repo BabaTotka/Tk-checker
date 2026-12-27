@@ -1,14 +1,9 @@
-# Secrets, keystores, databases, and build artifacts — never commit!
+# Never commit secrets, keystores, API keys, or build artifacts!
 *.jks
 *.keystore
 *.p12
 .env
 .env.*
-*.db
-*.sqlite
-*.sqlite3
-Accountinfo.txt
-hits.txt
 steam-results.txt
 steam-multi-results.txt
 steam-saved-results.txt
